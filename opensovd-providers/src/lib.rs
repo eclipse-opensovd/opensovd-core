@@ -3,3 +3,5 @@
 
 pub mod data;
 pub mod faults;
+#[cfg(feature = "journalctl")]
+pub mod log;
