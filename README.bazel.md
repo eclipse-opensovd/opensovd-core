@@ -14,8 +14,8 @@ bazel build //:opensovd-gateway
 bazel query //...
 ```
 
-`//:opensovd-gateway` is the public target; package-local targets are
-internal. There are no Bazel test targets. Tests run through Cargo, see the
+`//:opensovd-gateway` is the gateway binary target. Reusable library targets
+and proxy tests are described below. For Cargo tests, see the
 [Testing guide](docs/testing.md).
 
 ## Build Configuration
@@ -61,6 +61,58 @@ workspace_rust_binary(
 manifest next to the BUILD.bazel file, so the package has to be a workspace
 member whose Cargo.toml lists those crates. When a crate's dependencies
 change, update its BUILD.bazel.
+
+## Reusable HTTP Upstream Proxy
+
+The gateway's HTTP proxy is exported as `opensovd_extra::UpstreamProxy`. Cargo
+consumers enable `http-proxy`, which also enables `federation`:
+
+```toml
+opensovd-extra = { git = "https://github.com/eclipse-opensovd/opensovd-core", rev = "<revision-containing-the-extraction>", default-features = false, features = ["http-proxy"] }
+```
+
+```rust
+use std::time::Duration;
+use opensovd_extra::{Federation, Upstream, UpstreamProxy};
+
+let base = "http://cda:20002/vehicle/v15".parse()?;
+let proxy = UpstreamProxy::new(&base, Duration::from_secs(5))?;
+let upstream = Upstream::new(proxy.into_service());
+let layer = Federation::new(vec![upstream], topology)?.into_layer();
+// Install `layer` with `ServerBuilder::inner_layer`, which puts it inside auth.
+```
+
+Federation supplies the `ServerUri` request extension, the server's API as its
+client reaches it, which the proxy uses to point the links of the upstream at the
+server: `Location` and the JSON members that ISO 17978-3 types as `uri-reference`.
+Direct service users insert that extension themselves. The proxy speaks plain HTTP
+over TCP or a Unix domain socket, with a connect timeout and a request timeout
+until the response head (`UpstreamProxy::request_timeout`), bounded JSON
+decoding and rewriting, and streamed non-JSON responses. Pass an `http://` base
+URI without a query; the constructor uses its authority and path only. Configure
+routes and discovery timeouts on `Upstream`, not on the proxy.
+
+Bazel consumers add the public target to their Rust target's `deps`:
+
+```starlark
+deps = ["@opensovd_core//:opensovd-http-proxy"]
+```
+
+The equivalent package target is
+`@opensovd_core//opensovd-extra:opensovd_extra_http_proxy`. Its Rust crate name is
+`opensovd_extra`; it enables only `federation` and `http-proxy`, not authentication,
+TLS, or tracing middleware. No visibility patches are needed for this target;
+the workspace's full-featured extra target and unrelated internal targets remain
+private. Consumers still provide their own compatible Rust toolchain and any
+other libraries they use directly. Do not depend on both variants of
+`opensovd_extra` in the same Rust target.
+
+Proxy regression tests and a downstream-style federation usage test run with:
+
+```bash
+cargo test -p opensovd-extra --no-default-features --features http-proxy
+bazel test //opensovd-extra:http_proxy_test //opensovd-extra:http_proxy_usage_test //opensovd-cli/gateway:upstream_config_test
+```
 
 ## S-CORE Compatibility
 
