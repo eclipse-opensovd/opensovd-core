@@ -57,6 +57,7 @@ workspace_rust_binary(
     srcs = ["src/main.rs"],
     crate_deps = [
         "anyhow",
+        "clap",
         "tokio",
     ],
     crate_name = "opensovd_gateway_bin",
