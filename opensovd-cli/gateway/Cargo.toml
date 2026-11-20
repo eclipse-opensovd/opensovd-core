@@ -22,11 +22,12 @@ jsonschema = ["opensovd-server/jsonschema", "dep:schemars"]
 json-preserve-order = ["opensovd-server/json-preserve-order"]
 mock = ["dep:opensovd-mocks"]
 tls = ["libcli/tls", "opensovd-server/tls"]
-mdns = ["libcli/mdns", "opensovd-extra/mdns"]
+mdns = ["libcli/mdns", "opensovd-extra/mdns", "dep:http-body-util"]
 
 [dependencies]
 anyhow = { workspace = true }
 http = { workspace = true }
+http-body-util = { workspace = true, optional = true }
 libcli = { workspace = true, features = ["server"] }
 opensovd-server = { workspace = true }
 opensovd-core = { workspace = true }
