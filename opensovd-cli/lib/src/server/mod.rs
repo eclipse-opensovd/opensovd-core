@@ -158,6 +158,12 @@ impl ServerArgs {
         self.0.mdns.announcement(listener, self.url(), tls)
     }
 
+    /// The `--mdns-interface` names, trimmed.
+    #[cfg(feature = "mdns")]
+    pub fn mdns_interfaces(&self) -> impl Iterator<Item = &str> {
+        self.0.mdns.interfaces()
+    }
+
     /// See [`CorsArgs::layer`].
     #[must_use]
     pub fn cors(&self) -> Option<CorsLayer> {

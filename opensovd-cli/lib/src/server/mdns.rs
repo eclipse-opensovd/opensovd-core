@@ -10,6 +10,10 @@ use opensovd_server::Listener;
 
 const HEADING: &str = "mDNS Options";
 
+/// The id of a binary's `--enable-mdns-upstream-discovery` flag, which lets
+/// `--mdns-interface` restrict browsing without `--mdns`.
+const DISCOVERY_ARG: &str = "mdns_discovery";
+
 /// The `--mdns*` options.
 pub struct MdnsArgs(Options);
 
@@ -37,7 +41,8 @@ struct Options {
     )]
     host: Option<String>,
 
-    /// Announce only on these network interfaces (comma-separated).
+    /// Announce, and with --enable-mdns-upstream-discovery look for
+    /// upstreams, only on these network interfaces (comma-separated).
     #[arg(
         id = "mdns_interface",
         help_heading = HEADING,
@@ -101,10 +106,19 @@ impl Options {
             return invalid("--mdns <ID>", "", "identification must not be empty");
         }
         if self.identification().is_none() {
-            for (id, message) in [
-                ("mdns_host", "--mdns-host requires --mdns"),
-                ("mdns_interface", "--mdns-interface requires --mdns"),
-            ] {
+            // A binary with upstream discovery also browses on --mdns-interface,
+            // so the interfaces are only refused without that too.
+            let discovers = matches
+                .try_get_one::<bool>(DISCOVERY_ARG)
+                .ok()
+                .flatten()
+                .copied()
+                .unwrap_or(false);
+            let mut rules = vec![("mdns_host", "--mdns-host requires --mdns")];
+            if !discovers {
+                rules.push(("mdns_interface", "--mdns-interface requires --mdns"));
+            }
+            for (id, message) in rules {
                 if matches.value_source(id) == Some(ValueSource::CommandLine) {
                     return error(ErrorKind::MissingRequiredArgument, message.to_owned());
                 }
@@ -127,6 +141,10 @@ impl MdnsArgs {
     #[cfg(unix)]
     pub(super) fn enabled(&self) -> bool {
         self.0.identification().is_some()
+    }
+
+    pub(super) fn interfaces(&self) -> impl Iterator<Item = &str> {
+        self.0.interfaces()
     }
 
     /// The mDNS announcement of `listener`, or `None` without `--mdns`.
