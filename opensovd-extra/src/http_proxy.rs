@@ -91,6 +91,8 @@ pub struct UpstreamProxy {
     endpoint: String,
     /// Pooled HTTP client used to forward requests to the upstream.
     client: Transport,
+    /// The largest JSON body read, as sent and decoded.
+    json_limit: usize,
 }
 
 #[derive(Clone)]
@@ -194,6 +196,7 @@ impl UpstreamProxy {
             base: url.path().trim_end_matches('/').to_owned(),
             endpoint: url.to_string(),
             client,
+            json_limit: JSON_LIMIT,
         })
     }
 
@@ -216,7 +219,17 @@ impl UpstreamProxy {
             base,
             endpoint,
             client: Transport::UnixSocket(client),
+            json_limit: JSON_LIMIT,
         }
+    }
+
+    /// Reads JSON bodies up to `limit` bytes, as sent and decoded, instead of
+    /// 64 MiB. A larger one that has to be read answers 502. Other bodies are
+    /// streamed whatever their size.
+    #[must_use]
+    pub fn json_limit(mut self, limit: usize) -> Self {
+        self.json_limit = limit;
+        self
     }
 
     /// The proxy as a cloneable Tower service accepted by [`crate::Upstream::new`].
@@ -304,14 +317,14 @@ impl UpstreamProxy {
             return Response::from_parts(parts, body);
         }
 
-        let body = match Limited::new(body, JSON_LIMIT).collect().await {
+        let body = match Limited::new(body, self.json_limit).collect().await {
             Ok(body) => body.to_bytes(),
             Err(error) => {
                 tracing::warn!(target: "forwarding", error = %error, "Invalid upstream response");
                 return bad_gateway("The upstream sent an invalid response");
             }
         };
-        // Decoding and rewriting up to `JSON_LIMIT` takes a while, which the
+        // Decoding and rewriting a large body takes a while, which the
         // gateway's single thread must not wait for.
         let proxy = self.clone();
         let headers = parts.headers.clone();
@@ -355,7 +368,7 @@ impl UpstreamProxy {
     ) -> Option<bytes::Bytes> {
         // A body of HEAD or 304 is empty whatever its coding says.
         let body = if encoded && !body.is_empty() {
-            decode(headers, &body)?
+            decode(headers, &body, self.json_limit)?
         } else {
             body
         };
@@ -551,8 +564,8 @@ fn decodable(headers: &HeaderMap) -> HeaderValue {
 
 /// `body` without the content codings that `headers` say were applied, in
 /// the order they were (RFC 9110 8.4), or nothing if one is not
-/// [`DECODED`], the body does not decode, or it is larger than [`JSON_LIMIT`].
-fn decode(headers: &HeaderMap, body: &[u8]) -> Option<bytes::Bytes> {
+/// [`DECODED`], the body does not decode, or it is larger than `limit`.
+fn decode(headers: &HeaderMap, body: &[u8], limit: usize) -> Option<bytes::Bytes> {
     let codings: Vec<_> = headers
         .get_all(header::CONTENT_ENCODING)
         .iter()
@@ -575,13 +588,13 @@ fn decode(headers: &HeaderMap, body: &[u8]) -> Option<bytes::Bytes> {
             "br" => Box::new(brotli_decompressor::Decompressor::new(encoded, 4096)),
             _ => return None,
         };
-        let limit = u64::try_from(JSON_LIMIT).unwrap_or(u64::MAX);
+        let wire_limit = u64::try_from(limit).unwrap_or(u64::MAX);
         let mut next = Vec::new();
         reader
-            .take(limit.saturating_add(1))
+            .take(wire_limit.saturating_add(1))
             .read_to_end(&mut next)
             .ok()?;
-        if next.len() > JSON_LIMIT {
+        if next.len() > limit {
             return None;
         }
         decoded = next;
@@ -1014,7 +1027,7 @@ mod tests {
                 header::CONTENT_ENCODING,
                 HeaderValue::from_static(coding),
             )]);
-            let decoded = decode(&headers, &body);
+            let decoded = decode(&headers, &body, JSON_LIMIT);
             assert_eq!(decoded.as_deref(), Some(&json[..]), "{coding}");
         }
     }
@@ -1022,9 +1035,9 @@ mod tests {
     #[test]
     fn an_unknown_coding_or_a_broken_body_does_not_decode() {
         let unknown = headers(&[("content-encoding", "zstd")]);
-        assert_eq!(decode(&unknown, b"x"), None);
+        assert_eq!(decode(&unknown, b"x", JSON_LIMIT), None);
         let gzip = headers(&[("content-encoding", "gzip")]);
-        assert_eq!(decode(&gzip, b"not gzip"), None);
+        assert_eq!(decode(&gzip, b"not gzip", JSON_LIMIT), None);
     }
 
     /// The response of the proxy to a GET of a client of the gateway, whose
@@ -1279,7 +1292,7 @@ mod tests {
         let encoded = gzip(&body);
         let headers = headers(&[("content-encoding", "gzip")]);
 
-        assert_eq!(decode(&headers, &encoded), None);
+        assert_eq!(decode(&headers, &encoded, JSON_LIMIT), None);
     }
 
     #[tokio::test]
@@ -1300,6 +1313,26 @@ mod tests {
         let response = proxy.point_at(Some("http://gw/sovd/v1"), parts, body).await;
 
         assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    }
+
+    #[tokio::test]
+    async fn a_lowered_json_limit_applies_as_sent_and_decoded() {
+        let json = [b' '; 1000];
+        let compressed = gzip(&json);
+        assert!(compressed.len() < 100);
+        for limit in [compressed.len().saturating_sub(1), 100] {
+            let proxy = proxy("http://cda:20002/vehicle/v15").json_limit(limit);
+            let response = Response::builder()
+                .header("content-type", "application/json")
+                .header("content-encoding", "gzip")
+                .body(Body::new(Full::new(Bytes::from(compressed.clone()))))
+                .unwrap();
+            let (parts, body) = response.into_parts();
+
+            let response = proxy.point_at(None, parts, body).await;
+
+            assert_eq!(response.status(), StatusCode::BAD_GATEWAY, "{limit}");
+        }
     }
 
     #[tokio::test]
