@@ -67,6 +67,7 @@ pub async fn run_default(cli: cli::Cli) -> anyhow::Result<()> {
         cli,
         None,
         topology,
+        None,
         libcli::shutdown_signal(),
         libcli::shutdown_signal(),
     )
@@ -87,6 +88,7 @@ pub async fn run(cli: cli::Cli, topology: Topology) -> anyhow::Result<()> {
         cli,
         None,
         topology,
+        None,
         libcli::shutdown_signal(),
         libcli::shutdown_signal(),
     )
@@ -108,7 +110,7 @@ pub async fn run_with_shutdown(
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> anyhow::Result<()> {
     ensure_no_mock(&cli)?;
-    serve(cli, None, topology, shutdown, std::future::pending()).await
+    serve(cli, None, topology, None, shutdown, std::future::pending()).await
 }
 
 #[cfg_attr(not(feature = "mock"), expect(clippy::unnecessary_wraps))]
@@ -135,6 +137,7 @@ pub async fn run_with_auth(cli: cli::Cli, topology: Topology, auth: Auth) -> any
         cli,
         Some(auth),
         topology,
+        None,
         libcli::shutdown_signal(),
         libcli::shutdown_signal(),
     )
@@ -159,7 +162,15 @@ pub async fn run_with_auth_and_shutdown(
 ) -> anyhow::Result<()> {
     ensure_no_mock(&cli)?;
     ensure_no_auth_options(&cli)?;
-    serve(cli, Some(auth), topology, shutdown, std::future::pending()).await
+    serve(
+        cli,
+        Some(auth),
+        topology,
+        None,
+        shutdown,
+        std::future::pending(),
+    )
+    .await
 }
 
 fn ensure_no_auth_options(cli: &cli::Cli) -> anyhow::Result<()> {
@@ -170,11 +181,41 @@ fn ensure_no_auth_options(cli: &cli::Cli) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Runs the gateway using a TCP listener already bound by the caller.
+///
+/// The supplied listener replaces TCP binding, `--unix-socket`, and systemd
+/// socket activation. The URL still supplies the base URI and advertised address.
+/// Authentication is configured from the `--auth-*` options. On shutdown the
+/// server stops gracefully and any mDNS announcement is withdrawn.
+/// Connections still open after a grace period of 5 seconds are dropped.
+///
+/// # Errors
+///
+/// Returns an error if `--mock` is selected, or configuration, startup or serving fails.
+pub async fn run_with_listener(
+    cli: cli::Cli,
+    topology: Topology,
+    listener: tokio::net::TcpListener,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> anyhow::Result<()> {
+    ensure_no_mock(&cli)?;
+    serve(
+        cli,
+        None,
+        topology,
+        Some(listener),
+        shutdown,
+        std::future::pending(),
+    )
+    .await
+}
+
 /// Serves the gateway, with `auth` if supplied, or else the auth of `--auth-*`.
 async fn serve(
     cli: cli::Cli,
     auth: Option<Auth>,
     topology: Topology,
+    listener: Option<tokio::net::TcpListener>,
     shutdown: impl Future<Output = ()>,
     force: impl Future<Output = ()>,
 ) -> anyhow::Result<()> {
@@ -199,7 +240,10 @@ async fn serve(
         builder = builder.tls(tls);
     }
 
-    let listener = args.listen().await?;
+    let listener = match listener {
+        Some(listener) => listener.into(),
+        None => args.listen().await?,
+    };
     #[cfg(feature = "mdns")]
     let mdns = args.mdns(&listener)?;
     builder = builder.listener(listener);
@@ -455,6 +499,31 @@ mod tests {
         })
         .await
         .expect("gateway started")
+    }
+
+    #[tokio::test]
+    async fn supplied_listener_serves_and_shuts_down() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        // The URL's port differs from the listener: the runner must use the latter.
+        let cli = cli::try_parse_from(["gateway", "--url", "http://127.0.0.1:0/sovd"]).unwrap();
+        let (stop, stopped) = oneshot::channel();
+        let task = tokio::spawn(run_with_listener(
+            cli,
+            Topology::default(),
+            listener,
+            async {
+                let _ = stopped.await;
+            },
+        ));
+        let response = get(address, None).await;
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        stop.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
     }
 
     #[tokio::test]
