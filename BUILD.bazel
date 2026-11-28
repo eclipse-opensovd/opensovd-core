@@ -9,6 +9,7 @@ exports_files([
     "patches/aws-lc-sys/001-qnx-compiler.patch",
     "patches/if-addrs/001-qnx-platforms.patch",
     "patches/libc/001-qnx800-target-cfg.patch",
+    "patches/socket-pktinfo/001-qnx-platforms.patch",
     "rust-toolchain.toml",
 ])
 
