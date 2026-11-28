@@ -6,6 +6,7 @@ package(default_visibility = ["//visibility:public"])
 exports_files([
     "Cargo.lock",
     "Cargo.toml",
+    "patches/aws-lc-sys/001-qnx-compiler.patch",
     "rust-toolchain.toml",
 ])
 
