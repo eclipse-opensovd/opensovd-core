@@ -44,6 +44,12 @@ opensovd_crate_universe.annotation(
     patches = ["//:patches/aws-lc-sys/001-qnx-compiler.patch"],
     version = "=0.47.0",
 )
+opensovd_crate_universe.annotation(
+    crate = "libc",
+    patch_args = ["-p1"],
+    patches = ["//:patches/libc/001-qnx800-target-cfg.patch"],
+    version = "=0.2.191",
+)
 opensovd_crate_universe.from_cargo(
     name = "crate_index",
     cargo_lockfile = "//:Cargo.lock",
