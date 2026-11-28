@@ -7,6 +7,7 @@ exports_files([
     "Cargo.lock",
     "Cargo.toml",
     "patches/aws-lc-sys/001-qnx-compiler.patch",
+    "patches/if-addrs/001-qnx-platforms.patch",
     "patches/libc/001-qnx800-target-cfg.patch",
     "rust-toolchain.toml",
 ])

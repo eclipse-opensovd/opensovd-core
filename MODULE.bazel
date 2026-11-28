@@ -45,6 +45,12 @@ opensovd_crate_universe.annotation(
     version = "=0.47.0",
 )
 opensovd_crate_universe.annotation(
+    crate = "if-addrs",
+    patch_args = ["-p1"],
+    patches = ["//:patches/if-addrs/001-qnx-platforms.patch"],
+    version = "=0.15.0",
+)
+opensovd_crate_universe.annotation(
     crate = "libc",
     patch_args = ["-p1"],
     patches = ["//:patches/libc/001-qnx800-target-cfg.patch"],
