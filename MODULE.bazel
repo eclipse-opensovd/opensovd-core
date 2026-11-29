@@ -41,7 +41,10 @@ opensovd_crate_universe.render_config(
 opensovd_crate_universe.annotation(
     crate = "aws-lc-sys",
     patch_args = ["-p1"],
-    patches = ["//:patches/aws-lc-sys/001-qnx-compiler.patch"],
+    patches = [
+        "//:patches/aws-lc-sys/001-qnx-compiler.patch",
+        "//:patches/aws-lc-sys/002-qnx-aarch64-cpuid.patch",
+    ],
     version = "=0.47.0",
 )
 opensovd_crate_universe.annotation(
