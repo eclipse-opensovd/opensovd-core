@@ -292,6 +292,8 @@ jobs:
 
       - run: mise run test:self
 
+      - run: mise run test:benches
+
       - if: github.event_name == 'pull_request'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
