@@ -27,6 +27,11 @@ harness = false
 path = "src/auth.rs"
 
 [[bench]]
+name = "provider"
+harness = false
+path = "src/provider.rs"
+
+[[bench]]
 name = "topology"
 harness = false
 path = "src/topology.rs"
