@@ -92,7 +92,7 @@ fn bench_authenticate_es256(c: &mut Criterion) {
     let authenticator = authenticator();
     let parts = request(&make_token());
 
-    c.bench_function("authenticate_es256", |b| {
+    c.bench_function("auth/authenticate_es256", |b| {
         b.iter(|| authenticate(&authenticator, &parts));
     });
 }
@@ -102,7 +102,7 @@ fn bench_authenticate_es256_authorize_rego(c: &mut Criterion) {
     let authorizer = authorizer();
     let parts = request(&make_token());
 
-    c.bench_function("authenticate_es256_authorize_rego", |b| {
+    c.bench_function("auth/authenticate_es256_authorize_rego", |b| {
         b.iter(|| {
             let principal = authenticate(&authenticator, &parts);
             assert!(authorizer.authorize(&access(&principal)));
@@ -121,7 +121,7 @@ fn bench_authenticate_es256_authorize_rego_concurrent(c: &mut Criterion) {
     let authorizer = Arc::new(authorizer());
     let parts = Arc::new(request(&make_token()));
 
-    c.bench_function("authenticate_es256_authorize_rego_concurrent", |b| {
+    c.bench_function("auth/authenticate_es256_authorize_rego_concurrent", |b| {
         b.to_async(&rt).iter(|| {
             let handles: Vec<_> = (0..50)
                 .map(|_| {
