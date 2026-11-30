@@ -6,6 +6,7 @@ package(default_visibility = ["//visibility:public"])
 exports_files([
     "Cargo.lock",
     "Cargo.toml",
+    "cargo-bazel-lock.json",
     "patches/aws-lc-sys/001-qnx-compiler.patch",
     "patches/aws-lc-sys/002-qnx-aarch64-cpuid.patch",
     "patches/if-addrs/001-qnx-platforms.patch",
