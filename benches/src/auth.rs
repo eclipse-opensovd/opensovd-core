@@ -5,7 +5,8 @@
 #![expect(clippy::expect_used, clippy::arithmetic_side_effects)]
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, LazyLock};
+use std::hint::black_box;
+use std::sync::LazyLock;
 
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
 use criterion::{Criterion, criterion_group, criterion_main};
@@ -33,7 +34,8 @@ const REGO_DATA_PATH: &str = concat!(
     "/../examples/server/auth/sovd_data.json"
 );
 
-const ROUTE: &str = "/v1/components";
+const DATA_ROUTE: &str = "/v1/components/{component_id}/data/{data_id}";
+const AREA_ROUTE: &str = "/v1/areas/{area_id}";
 
 fn make_token() -> String {
     let now = jsonwebtoken::get_current_timestamp();
@@ -51,21 +53,12 @@ fn make_token() -> String {
 }
 
 fn request(token: &str) -> http::request::Parts {
-    http::Request::get(ROUTE)
+    http::Request::get("/v1/components/ecu/data/voltage")
         .header(http::header::AUTHORIZATION, format!("Bearer {token}"))
         .body(())
         .expect("Failed to build request")
         .into_parts()
         .0
-}
-
-fn access(principal: &Principal) -> Access<'_> {
-    Access {
-        method: "GET",
-        route: Some(ROUTE),
-        params: BTreeMap::new(),
-        principal: Some(principal),
-    }
 }
 
 fn authenticator() -> JwtAuthenticator {
@@ -97,56 +90,37 @@ fn bench_authenticate_es256(c: &mut Criterion) {
     });
 }
 
-fn bench_authenticate_es256_authorize_rego(c: &mut Criterion) {
-    let authenticator = authenticator();
+/// The cost follows the number of route patterns the policy tries: none
+/// without a principal, a few for a data read, all of them for an area.
+fn bench_authorize_rego(c: &mut Criterion) {
     let authorizer = authorizer();
-    let parts = request(&make_token());
+    let reader = authenticate(&authenticator(), &request(&make_token()));
+    let data = BTreeMap::from([("component_id", "ecu"), ("data_id", "voltage")]);
+    let cases = [
+        ("anonymous", DATA_ROUTE, data.clone(), None, false),
+        ("data_read", DATA_ROUTE, data, Some(&reader), true),
+        (
+            "area",
+            AREA_ROUTE,
+            BTreeMap::from([("area_id", "cabin")]),
+            Some(&reader),
+            true,
+        ),
+    ];
 
-    c.bench_function("auth/authenticate_es256_authorize_rego", |b| {
-        b.iter(|| {
-            let principal = authenticate(&authenticator, &parts);
-            assert!(authorizer.authorize(&access(&principal)));
+    for (name, route, params, principal, allowed) in cases {
+        let access = Access {
+            method: "GET",
+            route: Some(route),
+            params,
+            principal,
+        };
+        assert_eq!(authorizer.authorize(&access), allowed, "{name}");
+        c.bench_function(&format!("auth/authorize_rego/{name}"), |b| {
+            b.iter(|| authorizer.authorize(black_box(&access)));
         });
-    });
+    }
 }
 
-fn bench_authenticate_es256_authorize_rego_concurrent(c: &mut Criterion) {
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(4)
-        .enable_all()
-        .build()
-        .expect("Failed to build runtime");
-
-    let authenticator = Arc::new(authenticator());
-    let authorizer = Arc::new(authorizer());
-    let parts = Arc::new(request(&make_token()));
-
-    c.bench_function("auth/authenticate_es256_authorize_rego_concurrent", |b| {
-        b.to_async(&rt).iter(|| {
-            let handles: Vec<_> = (0..50)
-                .map(|_| {
-                    let authenticator = Arc::clone(&authenticator);
-                    let authorizer = Arc::clone(&authorizer);
-                    let parts = Arc::clone(&parts);
-                    tokio::spawn(async move {
-                        let principal = authenticate(&authenticator, &parts);
-                        assert!(authorizer.authorize(&access(&principal)));
-                    })
-                })
-                .collect();
-            async move {
-                for handle in handles {
-                    handle.await.expect("Task panicked");
-                }
-            }
-        });
-    });
-}
-
-criterion_group!(
-    benches,
-    bench_authenticate_es256,
-    bench_authenticate_es256_authorize_rego,
-    bench_authenticate_es256_authorize_rego_concurrent
-);
+criterion_group!(benches, bench_authenticate_es256, bench_authorize_rego);
 criterion_main!(benches);
