@@ -264,7 +264,7 @@ impl IntoResponse for Error {
                 FaultError::NotSupported(_) => provider_error(
                     StatusCode::NOT_IMPLEMENTED,
                     e,
-                    GenericError::new(ErrorCode::ErrorResponse, e.to_string()).into(),
+                    GenericError::with_vendor_code("not-implemented", e.to_string()).into(),
                 ),
                 FaultError::Internal(message) => provider_error(
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -409,7 +409,7 @@ mod tests {
 
         assert_eq!(response.status(), 501);
         let json = json_body(response).await;
-        assert_eq!(json["error_code"], "error-response");
+        assert_eq!(json["vendor_code"], "not-implemented");
         assert_eq!(
             json["message"],
             "fault provider does not support this operation: deletion"

@@ -340,7 +340,7 @@ async fn deleting_all_faults_of_a_supported_entity_answers_not_implemented() {
     let (status, error) =
         common::send(&server, Method::DELETE, "/sovd/v1/components/ecu/faults").await;
     assert_eq!(status, 501);
-    assert_eq!(error["error_code"], "error-response");
+    assert_eq!(error["vendor_code"], "not-implemented");
 }
 
 #[tokio::test]
@@ -353,7 +353,7 @@ async fn deleting_an_existing_fault_answers_not_implemented() {
     )
     .await;
     assert_eq!(status, 501);
-    assert_eq!(error["error_code"], "error-response");
+    assert_eq!(error["vendor_code"], "not-implemented");
 }
 
 #[tokio::test]
