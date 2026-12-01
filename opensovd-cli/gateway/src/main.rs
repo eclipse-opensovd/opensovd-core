@@ -6,6 +6,7 @@
 mod cli;
 
 use std::process::ExitCode;
+use std::time::Duration;
 
 use clap::Parser;
 use opensovd_core::Topology;
@@ -13,6 +14,7 @@ use opensovd_core::Topology;
 use opensovd_mocks::create_mock_topology;
 use opensovd_server::Server;
 use serde::Serialize;
+use tokio::sync::oneshot;
 
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
@@ -25,6 +27,8 @@ struct OpenSovdInfo {
 
 const TARGET: &str = "gw";
 
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
+
 const VENDOR_INFO: OpenSovdInfo = OpenSovdInfo {
     version: env!("VERSION"),
     sha1: env!("COMMIT_SHA"),
@@ -32,9 +36,8 @@ const VENDOR_INFO: OpenSovdInfo = OpenSovdInfo {
     name: "OpenSOVD",
 };
 
-#[tokio::main(flavor = "current_thread")]
 #[expect(clippy::print_stderr)]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
     let cli = cli::Cli::parse();
 
     if let Err(e) = libcli::init_tracing("warn,gw=info,srv=info,mdns=info,tower_http=debug", None) {
@@ -42,12 +45,22 @@ async fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    if let Err(e) = run(cli).await {
+    if let Err(e) = block_on(run(cli)) {
         eprintln!("Error: {e:?}");
         return ExitCode::FAILURE;
     }
 
     ExitCode::SUCCESS
+}
+
+fn block_on(future: impl Future<Output = anyhow::Result<()>>) -> anyhow::Result<()> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let result = runtime.block_on(future);
+    // Blocking tasks still running, such as a stuck file read, do not delay the exit.
+    runtime.shutdown_background();
+    result
 }
 
 async fn run(cli: cli::Cli) -> anyhow::Result<()> {
@@ -85,10 +98,10 @@ async fn run(cli: cli::Cli) -> anyhow::Result<()> {
     }
 
     #[cfg(feature = "mdns")]
-    let (announcer_tx, announcer_rx) =
-        tokio::sync::oneshot::channel::<Option<opensovd_extra::MdnsAnnouncer>>();
+    let (announcer_tx, announcer_rx) = oneshot::channel::<Option<opensovd_extra::MdnsAnnouncer>>();
+    let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
     builder = builder.shutdown(async move {
-        libcli::shutdown_signal().await;
+        let _ = shutdown_rx.await;
         #[cfg(feature = "mdns")]
         if let Ok(Some(announcer)) = announcer_rx.await {
             announcer.shutdown().await;
@@ -118,9 +131,30 @@ async fn run(cli: cli::Cli) -> anyhow::Result<()> {
     }
 
     libcli::notify_ready();
-    server.serve().await?;
+    shutdown_on_signal(server.serve(), shutdown_tx).await?;
     tracing::info!(target: TARGET, "Shutdown complete");
 
+    Ok(())
+}
+
+/// Runs `serving` until a shutdown signal. Open connections then have
+/// `SHUTDOWN_GRACE`, or until another signal, to finish.
+async fn shutdown_on_signal(
+    serving: impl Future<Output = std::io::Result<()>>,
+    shutdown: oneshot::Sender<()>,
+) -> std::io::Result<()> {
+    tokio::pin!(serving);
+    tokio::select! {
+        result = &mut serving => return result,
+        () = libcli::shutdown_signal() => {}
+    }
+    let _ = shutdown.send(());
+    let reason = tokio::select! {
+        result = &mut serving => return result,
+        () = libcli::shutdown_signal() => "second signal",
+        () = tokio::time::sleep(SHUTDOWN_GRACE) => "grace period ended",
+    };
+    tracing::warn!(target: TARGET, reason, "Shutdown forced");
     Ok(())
 }
 
