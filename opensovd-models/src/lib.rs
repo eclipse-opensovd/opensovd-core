@@ -6,6 +6,7 @@ pub mod data;
 pub mod discovery;
 pub mod error;
 pub mod log;
+pub mod status;
 pub mod types;
 pub mod updates;
 pub mod version;

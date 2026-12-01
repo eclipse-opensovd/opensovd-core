@@ -9,7 +9,7 @@ use axum::extract::{FromRequestParts, State};
 use axum::http::{Uri, request::Parts};
 use opensovd_core::{
     App, Area, BulkDataProvider, Component, DataProvider, EntityKind, EntityPath, InvalidPath,
-    LogProvider, Topology, TopologyReadGuard, Updates,
+    LogProvider, StatusProvider, Topology, TopologyReadGuard, Updates,
 };
 use serde::Deserialize;
 
@@ -168,6 +168,14 @@ impl Entity {
         topo: &TopologyReadGuard<'_>,
     ) -> Result<Arc<dyn LogProvider>> {
         self.provider(topo, Component::log_provider, App::log_provider)
+    }
+
+    /// The status provider of a component or app, see [`Entity::provider`].
+    pub(crate) fn status_provider(
+        &self,
+        topo: &TopologyReadGuard<'_>,
+    ) -> Result<Arc<dyn StatusProvider>> {
+        self.provider(topo, Component::status_provider, App::status_provider)
     }
 
     /// The updates provider of a component or app, see [`Entity::provider`].

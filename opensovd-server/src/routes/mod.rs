@@ -33,6 +33,7 @@ mod entity;
 mod error;
 pub(crate) mod extract;
 mod log;
+mod status;
 mod stubs;
 mod updates;
 mod version;
@@ -156,6 +157,7 @@ fn collections() -> Router<Topology> {
         .merge(bulk_data::routes())
         .merge(log::routes())
         .merge(updates::routes())
+        .merge(status::routes())
         .merge(stubs::clear_data())
         .merge(stubs::communication_logs())
         .merge(stubs::configurations())
@@ -204,7 +206,6 @@ fn subcomponents() -> Router<Topology> {
         .route("/hosts", get(component::component_hosts))
         .route("/depends-on", get(stub))
         .merge(collections())
-        .merge(stubs::status())
 }
 
 fn apps() -> Router<Topology> {
@@ -212,7 +213,6 @@ fn apps() -> Router<Topology> {
         .route("/", get(app::app_capabilities))
         .route("/depends-on", get(stub))
         .merge(collections())
-        .merge(stubs::status())
 }
 
 /// What a function serves: capabilities and depends-on. The topology holds

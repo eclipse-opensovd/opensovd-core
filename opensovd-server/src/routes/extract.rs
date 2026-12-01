@@ -6,9 +6,9 @@
 
 #![expect(clippy::disallowed_types, reason = "wraps axum's extractors")]
 
-use axum::extract::{FromRequest, FromRequestParts};
+use axum::extract::{FromRequest, FromRequestParts, OptionalFromRequest, Request};
 use axum::response::{IntoResponse, Response};
-use serde::Serialize;
+use serde::{Serialize, de::DeserializeOwned};
 
 use super::error::Error;
 
@@ -31,6 +31,16 @@ pub(crate) struct TypedHeader<T>(pub T);
 #[derive(FromRequest)]
 #[from_request(via(axum::Json), rejection(Error))]
 pub(crate) struct Json<T>(pub T);
+
+/// Without a `Content-Type` the body is not read and the extractor is `None`.
+impl<T: DeserializeOwned, S: Send + Sync> OptionalFromRequest<S> for Json<T> {
+    type Rejection = Error;
+
+    async fn from_request(req: Request, state: &S) -> Result<Option<Self>, Error> {
+        let json = <axum::Json<T> as OptionalFromRequest<S>>::from_request(req, state).await?;
+        Ok(json.map(|axum::Json(value)| Self(value)))
+    }
+}
 
 impl<T: Serialize> IntoResponse for Json<T> {
     fn into_response(self) -> Response {
