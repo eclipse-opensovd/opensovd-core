@@ -14,7 +14,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use axum_extra::{extract::QueryRejection, typed_header::TypedHeaderRejection};
-use opensovd_core::{BulkDataError, DataError, LogError, UpdateError};
+use opensovd_core::{BulkDataError, DataError, LogError, StatusError, UpdateError};
 use opensovd_models::{ErrorCode, ErrorDetails, GenericError, JsonPointer};
 use serde_json::json;
 
@@ -45,6 +45,8 @@ pub enum Error {
     Log(#[from] LogError),
     #[error(transparent)]
     Update(#[from] UpdateError),
+    #[error(transparent)]
+    Status(#[from] StatusError),
     #[error("{0}")]
     BadPath(#[from] PathRejection),
     #[error("{0}")]
@@ -265,6 +267,10 @@ impl IntoResponse for Error {
                 let (status, error) = log_error(e);
                 provider_error(status, e, error.into())
             }
+            Self::Status(e) => {
+                let (status, error) = status_error(e);
+                provider_error(status, e, error.into())
+            }
             Self::BadQuery(_) => (
                 StatusCode::BAD_REQUEST,
                 GenericError::new(ErrorCode::IncompleteRequest, "Bad request").into(),
@@ -296,6 +302,21 @@ fn log_error(e: &LogError) -> (StatusCode, GenericError) {
             GenericError::new(ErrorCode::ErrorResponse, e.to_string()),
         ),
         LogError::Internal(message) => (StatusCode::INTERNAL_SERVER_ERROR, internal(message)),
+    }
+}
+
+/// The status and body answering a status-provider error before common handling.
+fn status_error(e: &StatusError) -> (StatusCode, GenericError) {
+    match e {
+        StatusError::PreconditionNotFulfilled => (
+            StatusCode::CONFLICT,
+            GenericError::new(ErrorCode::PreconditionNotFulfilled, e.to_string()),
+        ),
+        StatusError::NotSupported => (
+            StatusCode::NOT_IMPLEMENTED,
+            GenericError::new(ErrorCode::ErrorResponse, e.to_string()),
+        ),
+        StatusError::Internal(message) => (StatusCode::INTERNAL_SERVER_ERROR, internal(message)),
     }
 }
 

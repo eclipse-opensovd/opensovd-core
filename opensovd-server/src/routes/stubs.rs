@@ -102,17 +102,6 @@ pub(super) fn scripts() -> Router<Topology> {
         )
 }
 
-/// Starting, restarting and shutting down an entity.
-pub(super) fn status() -> Router<Topology> {
-    Router::new()
-        .route("/status", get(stub))
-        .route("/status/start", put(stub))
-        .route("/status/restart", put(stub))
-        .route("/status/force-restart", put(stub))
-        .route("/status/shutdown", put(stub))
-        .route("/status/force-shutdown", put(stub))
-}
-
 pub(super) fn triggers() -> Router<Topology> {
     Router::new()
         .route("/triggers", get(stub).post(stub))

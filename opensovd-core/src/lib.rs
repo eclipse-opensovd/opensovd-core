@@ -7,6 +7,7 @@ mod bulkdata;
 mod data;
 mod entity;
 mod log;
+mod status;
 mod topology;
 mod updates;
 
@@ -26,6 +27,7 @@ pub use log::{
     LogConfiguration, LogContext, LogEntry, LogError, LogFilter, LogProvider, LogResult,
     LogSeverity, LogStream,
 };
+pub use status::{StatusAction, StatusEntity, StatusError, StatusProvider, StatusResult};
 pub use topology::{Topology, TopologyError, TopologyEvent, TopologyReadGuard, TopologyWriteGuard};
 pub use updates::{
     FromModel, Phase, Status, ToModel, UpdateDescriptor, UpdateError, UpdateFeedback,
