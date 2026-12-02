@@ -6,7 +6,7 @@
 import os
 
 import pytest
-from fixtures import default_binary_args
+from helpers import default_binary_args
 
 pytest_plugins = ["opensovd_e2e.plugin"]
 

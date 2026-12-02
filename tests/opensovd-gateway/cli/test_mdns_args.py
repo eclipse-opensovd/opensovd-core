@@ -6,7 +6,7 @@
 import sys
 
 import pytest
-from fixtures import LISTENING_PATTERN
+from helpers import LISTENING_PATTERN
 from opensovd_e2e import spawn_process
 
 ID = "OPENSOVDTEST0001"

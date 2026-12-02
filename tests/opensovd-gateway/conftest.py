@@ -1,13 +1,15 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Contributors to the Eclipse Foundation
 # SPDX-License-Identifier: Apache-2.0
 
-"""Gateway-specific pytest fixtures (HTTP client + TLS context)."""
+"""Gateway-specific pytest fixtures (HTTP client, TLS context and certificates)."""
 
+import shutil
+import subprocess
 from typing import Self
 
 import httpx
 import pytest
-from fixtures import LISTENING_PATTERN, listening_url
+from helpers import LISTENING_PATTERN, listening_url
 from opensovd_e2e import ProcessUnderTest, spawn_process
 
 
@@ -141,3 +143,42 @@ def client(gateway, gateway_ssl_context):
     c = SovdClient.from_process(gateway, ssl_context=gateway_ssl_context)
     yield c
     c.close()
+
+
+def _mkcerts(root, tmp_path_factory, name):
+    tmp = tmp_path_factory.mktemp(name)
+    bash = shutil.which("bash")
+    if bash is None:
+        pytest.fail("bash not found on PATH -- required to run scripts/mkcerts.sh")
+    cmd = [bash, (root / "scripts" / "mkcerts.sh").as_posix(), tmp.as_posix()]
+    result = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if result.returncode != 0:
+        pytest.fail(
+            f"mkcerts.sh failed (exit {result.returncode}): {' '.join(cmd)}\n"
+            f"{result.stdout}\n{result.stderr}"
+        )
+    return {
+        "ca_crt": tmp / "ca.crt",
+        "server_crt": tmp / "server.crt",
+        "server_key": tmp / "server.key",
+        "client_crt": tmp / "client.crt",
+        "client_key": tmp / "client.key",
+    }
+
+
+@pytest.fixture(scope="session")
+def tls_certs(pytestconfig, tmp_path_factory):
+    """Generate CA, server, and client certs once per session via scripts/mkcerts.sh."""
+    return _mkcerts(pytestconfig.rootpath, tmp_path_factory, "tls_certs")
+
+
+@pytest.fixture(scope="session")
+def untrusted_tls_certs(pytestconfig, tmp_path_factory):
+    """A second, unrelated PKI whose certs the gateway must not trust."""
+    return _mkcerts(pytestconfig.rootpath, tmp_path_factory, "untrusted_tls_certs")

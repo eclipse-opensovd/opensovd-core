@@ -4,7 +4,7 @@
 """Tests for the --cors-* CLI options (CORS validation)."""
 
 import pytest
-from fixtures import default_binary_args
+from helpers import default_binary_args
 
 
 @pytest.fixture(

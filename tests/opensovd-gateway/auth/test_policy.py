@@ -16,7 +16,7 @@ from pathlib import Path
 import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
-from fixtures import default_binary_args
+from helpers import default_binary_args
 
 PROJECT_ROOT = Path(__file__).parents[3]
 POLICY_FILE = PROJECT_ROOT / "examples" / "server" / "auth" / "sovd_authz.rego"

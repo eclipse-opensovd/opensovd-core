@@ -1,17 +1,9 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Contributors to the Eclipse Foundation
 # SPDX-License-Identifier: Apache-2.0
 
-"""Tests for the --mock CLI option that populates the topology for testing."""
+"""Tests for the components of the mock topology."""
 
 import jsonschema
-import pytest
-from fixtures import default_binary_args
-
-
-@pytest.fixture(scope="module")
-def binary_args(request):
-    """Enable mock entities for all tests in this module."""
-    return default_binary_args(request.config, "--mock")
 
 
 def find_component(items, component_id):

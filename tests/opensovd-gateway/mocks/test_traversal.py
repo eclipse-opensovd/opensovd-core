@@ -5,13 +5,6 @@
 
 import jsonschema
 import pytest
-from fixtures import default_binary_args
-
-
-@pytest.fixture(scope="module")
-def binary_args(request):
-    """Enable mock entities for all tests in this module."""
-    return default_binary_args(request.config, "--mock")
 
 
 def validate_schema(data):
