@@ -10,7 +10,7 @@ from typing import Self
 import httpx
 import pytest
 from helpers import LISTENING_PATTERN, default_binary_args, listening_url
-from opensovd_e2e import ProcessUnderTest, spawn_process
+from opensovd_e2e import ProcessUnderTest
 
 
 class SovdClient:
@@ -121,20 +121,8 @@ def ready_banner():
 
 
 @pytest.fixture(scope="module")
-def gateway(
-    request,
-    crate_binary,
-    binary_args,
-    ready_banner,
-):
-    proc = spawn_process(
-        request.config,
-        binary_args,
-        ready_banner,
-        crate=crate_binary,
-    )
-    yield proc
-    proc.close()
+def gateway(process):
+    return process
 
 
 @pytest.fixture(scope="module")
