@@ -8,9 +8,9 @@ Every job that needs tools installs them from [`mise.toml`](../mise.toml) throug
 `.github/actions/mise`, locked by `mise.lock`, the same set `mise install` gives a
 dev machine. The action takes the mise version from `.devcontainer/Dockerfile`.
 The jobs run the tasks defined in `mise.toml`, so `mise run lint`,
-`mise run test`, `mise run coverage`, `mise run licenses` and
-`mise run advisories` reproduce them locally, and `mise run build` builds the
-binaries the build job ships. `mise run ci` runs all of them but coverage.
+`mise run test`, `mise run coverage` and `mise run licenses` reproduce them
+locally, and `mise run build` builds the binaries the build job ships.
+`mise run ci` runs all of them but coverage.
 `build`, `test:unit`, `test:integration`, `coverage` and `container` take the
 binaries to work on, `binaries` in `mise.toml` by default, and pass arguments after
 `--` to cargo or pytest, so `mise run test:unit gateway -- --no-fail-fast` tests only
@@ -61,7 +61,6 @@ On releases the docker job builds one image per binary from the binaries of its
 | **coverage**   | When `should_run=true` | Merges the coverage of all binaries into one report                                   |
 | **coverage-comment** | Same-repo PRs    | Posts each coverage summary as a PR comment                                           |
 | **licenses**   | When `should_run=true` | Checks licenses and sources with cargo-deny                                           |
-| **advisories** | When `should_run=true` | Checks security advisories with cargo-deny                                            |
 | **lint**       | When `should_run=true` | Runs the prek hooks and the plugin self-tests, and scans the history for secrets      |
 | **docker**     | main/tags/schedule     | Pushes a multi-arch Docker image per binary to GHCR                                   |
 | **release**    | main/tags/schedule     | Creates GitHub release with artifacts and changelog                                   |
@@ -76,16 +75,27 @@ flowchart TB
         direction LR
         build
         licenses
-        advisories
         lint
     end
-    prepare --> build & licenses & advisories & lint
+    prepare --> build & licenses & lint
     build --> coverage & docker & release
     coverage --> comment[coverage-comment]
-    comment & docker & release & licenses & advisories & lint --> gate
+    comment & docker & release & licenses & lint --> gate
 ```
 
-Jobs `build`, `licenses`, `advisories` and `lint` run in parallel after `prepare`.
+Jobs `build`, `licenses` and `lint` run in parallel after `prepare`.
+
+## Advisories
+
+Dependabot alerts and security updates report vulnerable dependencies. The
+`Advisories` workflow covers what they leave out: unsound, unmaintained and yanked
+crates, found by `mise run advisories`. It runs daily at 03:00 UTC and on every push
+to main, never on pull requests. It keeps one issue labeled `advisory` open per
+finding and closes it once cargo-deny stops reporting it.
+
+A finding is accepted by adding its advisory id, or `crate@version` for a yanked
+crate, with a reason to the `ignore` list under `[advisories]` in `deny.toml`. These
+ignores do not affect Dependabot: vulnerability alerts are dismissed on GitHub.
 
 ## Nightly Skip Logic
 
