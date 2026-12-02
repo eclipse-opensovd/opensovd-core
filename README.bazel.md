@@ -26,8 +26,8 @@ and proxy tests are described below. For Cargo tests, see the
   use a later upstream commit through `git_override`.
 - The Rust version from `rust-toolchain.toml`, edition 2024.
 - Crates from the root Cargo.toml and Cargo.lock through the Core-owned
-  `crate_universe` extension. The generated `cargo-bazel-lock.json` keeps
-  Bazel crate rendering reproducible.
+  `crate_universe` extension. There is no separate crate-universe lockfile
+  and no repin step; Cargo.lock pins the crate versions.
 
 ## Rust Target Wrappers
 
@@ -203,5 +203,53 @@ bazel test //opensovd-extra:mdns_test //opensovd-extra:mdns_http_proxy_usage_tes
 - Bazel compatibility declared as >=8.6.0.
 - The Rust toolchain and the `rules_rust` override apply only to builds of
   this repository; an integrating module brings its own.
-- The crate-universe lockfile is checked in so this module can be consumed as
-  a non-root module without repinning dependencies.
+- No crate-universe lockfile is shipped. See
+  [Consuming Core from Another Module](#consuming-core-from-another-module).
+
+## Consuming Core from Another Module
+
+Core is consumed as a source archive, not through `bazel_dep`. `rules_rust`
+0.71.1 and later reject a crate universe in a non-root module that has no
+lockfile, and Core ships none. The consuming module fetches the archive and
+declares the `crate_index` hub itself, with Core's annotations and patches,
+pointing at the archive's Cargo.lock and its own lockfile:
+
+```starlark
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+http_archive(
+    name = "opensovd_core",
+    integrity = "sha256-...",
+    strip_prefix = "opensovd-core-<commit>",
+    urls = ["https://github.com/eclipse-opensovd/opensovd-core/archive/<commit>.tar.gz"],
+)
+
+# A wrapper .bzl that re-exports rules_rust's crate extension, so the
+# annotations of this hub stay separate from other crate universes.
+core_crates = use_extension("//bazel/crates:core_extension.bzl", "crate")
+core_crates.render_config(platforms_template = "@opensovd_core//bazel:{triple}")
+core_crates.annotation(
+    crate = "libc",
+    patch_args = ["-p1"],
+    patches = ["@opensovd_core//:patches/libc/001-qnx800-target-cfg.patch"],
+    version = "=0.2.191",
+)
+# ... the other annotations from MODULE.bazel (aws-lc-sys, if-addrs,
+# socket-pktinfo), with patches prefixed by @opensovd_core.
+core_crates.from_cargo(
+    name = "crate_index",
+    cargo_lockfile = "@opensovd_core//:Cargo.lock",
+    lockfile = "//bazel/crates:core.lock.json",
+    manifests = ["@opensovd_core//:Cargo.toml"],
+    skip_cargo_lockfile_overwrite = True,
+    supported_platform_triples = [...],  # as in MODULE.bazel
+)
+use_repo(core_crates, "crate_index")
+```
+
+Keep the annotations and platform triples in sync with this repository's
+MODULE.bazel when bumping the archive. A working example is
+[eclipse-score/diagnostics](https://github.com/eclipse-score/diagnostics):
+[MODULE.bazel](https://github.com/eclipse-score/diagnostics/blob/main/MODULE.bazel)
+and
+[bazel/crates/core_extension.bzl](https://github.com/eclipse-score/diagnostics/blob/main/bazel/crates/core_extension.bzl).
