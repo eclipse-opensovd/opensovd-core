@@ -84,7 +84,7 @@ def ready_banner() -> re.Pattern | None:
 
 
 @pytest.fixture(scope="module")
-def process(request, crate_binary, binary_args, ready_banner) -> ProcessUnderTest:
+def process(request, crate_binary, binary_args, ready_banner) -> Iterator[ProcessUnderTest]:
     """Generic process-under-test fixture.
 
     Spawns the binary (or the ``--opensovd-run`` command) with ``binary_args``
