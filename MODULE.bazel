@@ -67,7 +67,6 @@ opensovd_crate_universe.annotation(
 opensovd_crate_universe.from_cargo(
     name = "crate_index",
     cargo_lockfile = "//:Cargo.lock",
-    lockfile = "//:cargo-bazel-lock.json",
     manifests = ["//:Cargo.toml"],
     skip_cargo_lockfile_overwrite = True,
     supported_platform_triples = [
