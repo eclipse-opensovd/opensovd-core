@@ -34,13 +34,13 @@ uv run pytest tests/opensovd-gateway/ \
 
 ### Example Test
 
-The `gateway` fixture automatically builds and spawns the gateway process, waits for it to be ready, and provides an HTTP client for making requests. It tears down the process after the test completes.
+The `gateway` fixture builds and starts the gateway process and waits for it to be ready. The `client` fixture is an HTTP client for that gateway. Both are torn down after the last test of the module.
 
 ```python
 import signal
 
-def test_graceful_shutdown(gateway):
-    response = gateway.get("/version-info")
+def test_graceful_shutdown(gateway, client):
+    response = client.get("/version-info")
     assert response.status_code == 200
 
     gateway.process.send_signal(signal.SIGINT)
