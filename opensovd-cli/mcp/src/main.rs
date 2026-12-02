@@ -213,7 +213,6 @@ async fn serve(url: &str) -> anyhow::Result<()> {
     tracing::info!(
         target: TARGET,
         version = %env!("VERSION"),
-        channel = %env!("RELEASE_CHANNEL"),
         sha1 = %env!("COMMIT_SHA"),
         build_date = %env!("BUILD_DATE"),
         "{}", cli::ABOUT

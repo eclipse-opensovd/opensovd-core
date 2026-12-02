@@ -10,8 +10,7 @@ use std::{path::Path, process::Command};
 
 use jiff::Timestamp;
 
-/// Emits `VERSION`, `RELEASE_CHANNEL`, `COMMIT_SHA` and `BUILD_DATE` for the
-/// calling crate.
+/// Emits `VERSION`, `COMMIT_SHA` and `BUILD_DATE` for the calling crate.
 ///
 /// The revision and date are read from the environment first so builds without
 /// a git checkout (source tarballs, vendored trees) can still be stamped:
@@ -56,7 +55,6 @@ fn emit_version() {
         panic!("CARGO_PKG_VERSION is unset; emit() must be called from a build script")
     };
 
-    println!("cargo::rustc-env=RELEASE_CHANNEL={channel}");
     println!("cargo::rustc-env=VERSION={version}{suffix}");
 }
 
