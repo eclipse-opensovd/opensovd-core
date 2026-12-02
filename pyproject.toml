@@ -34,7 +34,7 @@ markers = [
 
 [tool.ruff]
 line-length = 100
-include = ["tests/**/*.py"]
+include = ["tests/**/*.py", "opensovd-e2e/**/*.py"]
 
 [tool.ruff.lint]
 select = [
@@ -54,7 +54,7 @@ select = [
 ]
 
 [tool.ty.src]
-include = ["tests"]
+include = ["tests", "opensovd-e2e"]
 
 [tool.ty.environment]
 extra-paths = ["tests", "opensovd-e2e/src"]
