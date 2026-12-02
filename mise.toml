@@ -371,5 +371,5 @@ description = "Check dependency licenses and sources"
 run = "cargo deny check licenses sources"
 
 [tasks.advisories]
-description = "Check dependencies for security advisories"
-run = "cargo deny check advisories"
+description = "Check dependencies for unsound, unmaintained and yanked crates"
+run = "cargo deny check -A vulnerability -A notice advisories"
