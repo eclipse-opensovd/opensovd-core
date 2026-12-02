@@ -10,8 +10,8 @@ single-file and category-level delete, missing-provider 404, and
 malformed-multipart rejection.
 """
 
-import jsonschema
 import pytest
+from helpers import validate_schema
 
 BULK_DATA_HOST = "ota_manager"
 BASE = f"/v1/apps/{BULK_DATA_HOST}/bulk-data"
@@ -148,9 +148,7 @@ def test_include_schema(client, path):
 
     resp = client.get(f"{BASE}{path}", params={"include-schema": "true"})
     assert resp.status_code == 200
-    body = resp.json()
-    assert "schema" in body, "expected schema key when include-schema=true"
-    jsonschema.validate(instance=body, schema=body["schema"], cls=jsonschema.Draft202012Validator)
+    validate_schema(resp.json())
 
 
 # ---------------------------------------------------------------------------

@@ -3,15 +3,8 @@
 
 """Generic API traversal tests with schema validation."""
 
-import jsonschema
 import pytest
-
-
-def validate_schema(data):
-    """Validate response data against the schema it carries."""
-    assert "schema" in data, "expected schema with include-schema=true"
-    schema = data["schema"]
-    jsonschema.validate(instance=data, schema=schema, cls=jsonschema.Draft202012Validator)
+from helpers import validate_schema
 
 
 def get_json(client, url, params, include_schema):
@@ -297,13 +290,11 @@ def test_capabilities_link_everything_served(client):
         "walk did not reach the ota_manager app"
     )
 
-    # ISO 17978-3 Table 53: id and name are mandatory on every entity, empty on the root.
     for url, body in capabilities.items():
         if "id" in body or url == root:
             assert "id" in body, f"{url}: id is mandatory"
             assert "name" in body, f"{url}: name is mandatory"
 
-    # ISO 17978-3 Table 53 C4: the root lists each non-empty entity collection.
     # Functions are not served yet.
     for collection in ("areas", "components", "apps"):
         response = client.get(f"{root}/{collection}")
