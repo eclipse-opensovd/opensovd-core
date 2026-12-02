@@ -4,12 +4,11 @@
 """Tests for the --cors-* CLI options (CORS validation)."""
 
 import pytest
-from helpers import default_binary_args
 
 
-@pytest.fixture(
-    scope="module",
-    params=[
+@pytest.mark.parametrize(
+    "args",
+    [
         pytest.param(
             ["--cors-origin", "*", "--cors-credentials"],
             id="wildcard-origin-with-credentials",
@@ -24,27 +23,14 @@ from helpers import default_binary_args
         ),
     ],
 )
-def binary_args(request):
-    """Invalid CORS config (exits with error)."""
-    return default_binary_args(request.config, *request.param)
-
-
-@pytest.fixture(scope="module")
-def ready_banner():
-    """Skip waiting for server ready pattern since the gateway exits with error."""
-    return None
-
-
-def test_cors_validation_rejects_wildcard_with_credentials(gateway):
+def test_cors_validation_rejects_wildcard_with_credentials(run_gateway, args):
     """Test that wildcard origins/headers with credentials are rejected.
 
     tower-http panics at runtime when credentials are combined with wildcard
     origins or headers. The CLI validates this upfront and exits with an error.
     """
-    gateway.process.wait(timeout=5.0)
-    assert gateway.process.returncode == 2
-
-    output = gateway.stdout
-    assert "error:" in output
-    assert "wildcard '*'" in output
-    assert "credentials" in output
+    code, out = run_gateway(*args)
+    assert code == 2
+    assert "error:" in out
+    assert "wildcard '*'" in out
+    assert "credentials" in out
