@@ -36,8 +36,11 @@ def gateway(request, crate_binary):
 
 def connect(gateway, request: bytes) -> socket.socket:
     """Send `request` on a new connection and give the gateway time to read it."""
-    host, port = gateway.match.group(1).rsplit(":", 1)
-    connection = socket.create_connection((host, int(port)))
+    addr, transport = gateway.match.group(1), gateway.match.group(2)
+    if transport != "tcp":
+        pytest.skip(f"needs a plain TCP listener, not {transport}")
+    host, port = addr.rsplit(":", 1)
+    connection = socket.create_connection((host.strip("[]"), int(port)))
     connection.sendall(request)
     time.sleep(0.5)
     return connection
@@ -68,15 +71,16 @@ def test_graceful_shutdown(gateway, sig, name):
 
 @pytest.mark.usefixtures("stalled_request")
 def test_shutdown_ends_after_grace_period(gateway):
-    """Test that a stalled request delays the shutdown only by the grace period."""
+    """Test that a stalled request delays the shutdown by the grace period."""
+    start = time.monotonic()
     gateway.process.send_signal(signal.SIGTERM)
 
-    gateway.wait_for(
-        'Shutdown forced reason="grace period ended"', timeout_seconds=SHUTDOWN_GRACE + 5.0
-    )
-    gateway.process.wait(timeout=5.0)
+    gateway.process.wait(timeout=SHUTDOWN_GRACE * 2)
+    elapsed = time.monotonic() - start
 
     assert gateway.process.returncode == 0
+    assert 'Shutdown forced reason="grace period ended"' in gateway.stdout
+    assert SHUTDOWN_GRACE <= elapsed < SHUTDOWN_GRACE * 1.5
 
 
 @pytest.mark.usefixtures("stalled_request")
