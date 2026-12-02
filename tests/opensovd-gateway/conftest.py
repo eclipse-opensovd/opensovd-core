@@ -9,7 +9,7 @@ from typing import Self
 
 import httpx
 import pytest
-from helpers import LISTENING_PATTERN, listening_url
+from helpers import LISTENING_PATTERN, default_binary_args, listening_url
 from opensovd_e2e import ProcessUnderTest, spawn_process
 
 
@@ -102,6 +102,17 @@ class SovdClient:
 
     def __exit__(self, exc_type, exc_val, exc_tb):
         self.close()
+
+
+@pytest.fixture(scope="module")
+def crate_binary() -> str:
+    return "opensovd-gateway"
+
+
+@pytest.fixture(scope="module")
+def binary_args(request) -> list[str]:
+    """Inject an ephemeral server ``--url`` by default (SOVD HTTP server)."""
+    return default_binary_args(request.config)
 
 
 @pytest.fixture(scope="module")
