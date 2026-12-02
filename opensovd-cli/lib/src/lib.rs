@@ -12,6 +12,15 @@ use tracing_subscriber::fmt::{
 };
 use tracing_subscriber::registry::LookupSpan;
 
+#[cfg(feature = "server")]
+mod server;
+#[cfg(feature = "mdns")]
+pub use server::MdnsArgs;
+#[cfg(feature = "tls")]
+pub use server::TlsArgs;
+#[cfg(feature = "server")]
+pub use server::{AuthArgs, CorsArgs, ListenArgs, ServerArgs, notify_ready};
+
 struct CompactFormat;
 
 impl<S, N> FormatEvent<S, N> for CompactFormat
@@ -33,15 +42,9 @@ where
             tracing::Level::TRACE => "T",
         };
 
-        let now = chrono::Utc::now();
+        let now = jiff::Timestamp::now();
         let target = event.metadata().target();
-        write!(
-            writer,
-            "{} {} {} ",
-            now.format("%Y-%m-%dT%H:%M:%S%.6fZ"),
-            level,
-            target
-        )?;
+        write!(writer, "{now:.6} {level} {target} ")?;
 
         if let Some(scope) = ctx.event_scope() {
             let spans: Vec<_> = scope.from_root().collect();
