@@ -34,64 +34,18 @@ uv run pytest tests/opensovd-gateway/ \
 
 ### Example Test
 
-The `gateway` fixture automatically builds and spawns the gateway process, waits for it to be ready, and provides an HTTP client for making requests. It tears down the process after the test completes.
+The `gateway` fixture builds and starts the gateway process and waits for it to be ready. The `client` fixture is an HTTP client for that gateway. Both are torn down after the last test of the module.
 
 ```python
 import signal
 
-def test_graceful_shutdown(gateway):
-    response = gateway.get("/version-info")
+def test_graceful_shutdown(gateway, client):
+    response = client.get("/version-info")
     assert response.status_code == 200
 
     gateway.process.send_signal(signal.SIGINT)
     # wait_for blocks until the pattern appears in stdout (times out if not found)
     gateway.wait_for("Shutdown complete")
-```
-
-## Testing with Bruno
-
-[Bruno](https://www.usebruno.com/) is used for interactive API testing and conformance testing against the SOVD specification.
-The collection runs against a gateway started with `cargo run --bin opensovd-gateway`; it is not part of the pytest suite.
-
-### Interactive API Testing
-
-1. Download and install Bruno from [usebruno.com](https://www.usebruno.com/downloads)
-2. Open Bruno and select **Open Collection**
-3. Navigate to [`tests/bruno/`](../tests/bruno/) and open the collection
-4. Select the **local** environment from [`environments/local.bru`](../tests/bruno/environments/local.bru)
-5. Run individual requests (e.g., [`version-info/`](../tests/bruno/version-info/)) or the entire collection
-
-### CLI Testing
-
-Install the CLI with `npm install -g @usebruno/cli` and run all tests:
-
-```bash
-cd tests/bruno
-bru run --env local
-```
-
-Run a single test:
-
-```bash
-bru run version-info/get-version-info.bru --env local
-version-info/get-version-info (200 OK) - 48 ms
-Assertions
-   ✓ res.status: eq 200
-   ✓ res.headers['content-type']: contains application/json
-   ✓ res.body.sovd_info: isDefined
-   ✓ res.body.sovd_info[0].version: eq {{sovd_version}}
-   ✓ res.body.sovd_info[0].base_uri: eq {{versioned_url}}
-
-📊 Execution Summary
-┌───────────────┬──────────────┐
-│ Metric        │    Result    │
-├───────────────┼──────────────┤
-│ Status        │    ✓ PASS    │
-├───────────────┼──────────────┤
-│ Requests      │ 1 (1 Passed) │
-├───────────────┼──────────────┤
-│ Assertions    │     5/5      │
-└───────────────┴──────────────┘
 ```
 
 ## Testing with curl
