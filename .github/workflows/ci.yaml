@@ -304,9 +304,9 @@ jobs:
     needs: [prepare, build, coverage]
     if: needs.prepare.outputs.should_run == 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    permissions:
-      pages: write
-      id-token: write
+    permissions: {}
+    outputs:
+      artifact: github-pages-${{ github.run_attempt }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -328,11 +328,26 @@ jobs:
           done
           echo "<!doctype html><meta charset=\"utf-8\"><title>OpenSOVD reports</title><ul>${items}</ul>" > index.html
 
-      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: site
-      - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+          name: github-pages-${{ github.run_attempt }}
+
+  pages-deploy:
+    needs: pages
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        with:
+          artifact_name: ${{ needs.pages.outputs.artifact }}
 
   docker:
     needs: [prepare, build]
@@ -436,7 +451,7 @@ jobs:
             artifacts/release/*
 
   gate:
-    needs: [prepare, build, coverage, coverage-comment, licenses, advisories, lint, pages, docker, release]
+    needs: [prepare, build, coverage, coverage-comment, licenses, advisories, lint, pages, pages-deploy, docker, release]
     if: always()
     runs-on: ubuntu-24.04
     permissions: {}
