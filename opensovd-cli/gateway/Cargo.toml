@@ -33,7 +33,7 @@ opensovd-extra = { workspace = true, features = ["trace"] }
 opensovd-mocks = { workspace = true, optional = true }
 schemars = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"] }
-tokio = { workspace = true, features = ["rt", "signal", "time", "sync"] }
+tokio = { workspace = true, features = ["macros", "rt", "signal", "time", "sync"] }
 tower = { workspace = true, features = ["util"] }
 tracing = { workspace = true }
 clap = { workspace = true, features = ["cargo", "derive", "env", "error-context", "help", "std", "usage"] }
