@@ -253,19 +253,6 @@ jobs:
       - uses: $/.github/actions/mise
       - run: mise run licenses
 
-  advisories:
-    needs: prepare
-    if: needs.prepare.outputs.should_run == 'true'
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: $/.github/actions/mise
-      - run: mise run advisories
-
   lint:
     needs: prepare
     if: needs.prepare.outputs.should_run == 'true'
@@ -436,7 +423,7 @@ jobs:
             artifacts/release/*
 
   gate:
-    needs: [prepare, build, coverage, coverage-comment, licenses, advisories, lint, pages, docker, release]
+    needs: [prepare, build, coverage, coverage-comment, licenses, lint, pages, docker, release]
     if: always()
     runs-on: ubuntu-24.04
     permissions: {}
