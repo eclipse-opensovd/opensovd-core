@@ -62,14 +62,13 @@ def status(client, token: str) -> int:
 
 
 @pytest.fixture(scope="module")
-def binary_args(request, tmp_path_factory):
+def binary_args(tmp_path_factory):
     """Start the gateway with both keys, the audience `sovd` and no policy."""
     jwks = tmp_path_factory.mktemp("attacks") / "jwks.json"
     jwks.write_text(
         json.dumps({"keys": [public_jwk(RSA, "RS256", "rsa"), public_jwk(EC, "ES256", "ec")]})
     )
     return default_binary_args(
-        request.config,
         "--auth-jwks",
         str(jwks),
         "--auth-issuer",

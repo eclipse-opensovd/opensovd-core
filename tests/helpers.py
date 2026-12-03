@@ -4,10 +4,8 @@
 """OpenSOVD-core test helpers: startup-banner pattern, URL mapping, --url args, schema check."""
 
 import re
-import shlex
 
 import jsonschema
-import pytest
 
 # The OpenSOVD server announces its bound address on stdout in this form:
 #   Listening addr=127.0.0.1:7690 type=tcp base=/sovd
@@ -27,22 +25,10 @@ def listening_url(match: re.Match) -> str:
     return f"http://localhost{base}"
 
 
-def default_binary_args(config: pytest.Config, *extra: str) -> list[str]:
-    """Build binary args: ephemeral-port URL plus extras and any --opensovd-args.
-
-    Skips the auto-injected --url if the caller (or --opensovd-args) already
-    supplied one. Detects both `--url X` and `--url=X` forms.
-    """
-    extra_args = shlex.split(config.getoption("--opensovd-args"))
-    args = (*extra, *extra_args)
-
-    def has(flag: str) -> bool:
-        return any(a == flag or a.startswith(f"{flag}=") for a in args)
-
-    if has("--url"):
-        return [*args]
-    scheme = "https" if has("--tls-cert") else "http"
-    return ["--url", f"{scheme}://127.0.0.1:0/sovd", *args]
+def default_binary_args(*extra: str) -> list[str]:
+    """Build binary args: an ephemeral-port URL, https when serving TLS, plus extras."""
+    scheme = "https" if "--tls-cert" in extra else "http"
+    return ["--url", f"{scheme}://127.0.0.1:0/sovd", *extra]
 
 
 def validate_schema(data: dict) -> None:

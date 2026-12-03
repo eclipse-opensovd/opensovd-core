@@ -110,9 +110,9 @@ def crate_binary() -> str:
 
 
 @pytest.fixture(scope="module")
-def binary_args(request) -> list[str]:
+def binary_args() -> list[str]:
     """Inject an ephemeral server ``--url`` by default (SOVD HTTP server)."""
-    return default_binary_args(request.config)
+    return default_binary_args()
 
 
 @pytest.fixture(scope="module")

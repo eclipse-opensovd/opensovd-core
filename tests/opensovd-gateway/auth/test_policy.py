@@ -62,7 +62,6 @@ def binary_args(request, tmp_path_factory):
     jwks.write_text(json.dumps({"keys": [key.jwk() for key in KEYS]}))
     example = request.config.rootpath / "examples" / "server" / "auth"
     return default_binary_args(
-        request.config,
         "--mock",
         "--auth-jwks",
         str(jwks),
