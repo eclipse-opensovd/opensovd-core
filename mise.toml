@@ -243,7 +243,7 @@ run = "gh-actions-lock --no-narrow --no-interactive"
 
 [tasks.test]
 description = "Run all tests"
-depends = ["test:unit", "test:self", "test:integration"]
+depends = ["test:unit", "test:self", "test:integration", "test:benches"]
 
 [tasks."test:unit"]
 description = "Run the Rust tests"
@@ -282,6 +282,14 @@ uv run --locked pytest tests/opensovd-{{ b }} --opensovd-profile={{ vars.profile
 {%- if not loop.last %} && {% endif %}
 {%- endfor -%}
 '''
+
+[tasks."test:benches"]
+description = "Run each benchmark once"
+run = "cargo test --locked --benches -p opensovd-benches"
+
+[tasks.bench]
+description = "Run the benchmarks"
+run = "cargo bench --locked --profile {{ vars.profile }} -p opensovd-benches"
 
 [tasks.coverage]
 description = "Collect coverage per binary, or merge the collected coverage"

@@ -1644,8 +1644,12 @@ name = "opensovd-benches"
 version = "0.1.1"
 dependencies = [
  "aws-lc-rs",
+ "bytes",
  "criterion",
  "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "jsonwebtoken",
  "opensovd-core",
  "opensovd-extra",

@@ -7,7 +7,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
-autobins = false
 
 [dependencies]
 aws-lc-rs = { workspace = true }
@@ -16,16 +15,30 @@ opensovd-extra = { workspace = true, features = ["auth"] }
 opensovd-models = { workspace = true }
 opensovd-providers = { workspace = true }
 opensovd-server = { workspace = true, default-features = true }
+bytes = { workspace = true }
 criterion = { workspace = true, features = ["async_tokio"] }
 http = { workspace = true }
+http-body-util = { workspace = true }
+hyper = { workspace = true, features = ["client", "http1"] }
+hyper-util = { workspace = true, features = ["tokio"] }
 jsonwebtoken = { workspace = true }
 serde_json = { workspace = true, features = ["std"] }
-tokio = { workspace = true, features = ["rt", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["net", "rt"] }
 
 [[bench]]
 name = "auth"
 harness = false
-path = "src/main.rs"
+path = "src/auth.rs"
+
+[[bench]]
+name = "http"
+harness = false
+path = "src/http.rs"
+
+[[bench]]
+name = "provider"
+harness = false
+path = "src/provider.rs"
 
 [[bench]]
 name = "topology"

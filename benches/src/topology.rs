@@ -7,9 +7,7 @@
 #![expect(clippy::expect_used)]
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use opensovd_core::{Component, DataProvider, Topology};
-use opensovd_models::data::DataCategory;
-use opensovd_providers::data::{Constant, DataProviderBuilder};
+use opensovd_core::{Component, Topology};
 
 const COMPONENT_COUNT: usize = 10_000;
 const LOOKUP_COMPONENT_ID: &str = "c-5000";
@@ -35,40 +33,6 @@ fn build_topology(rt: &tokio::runtime::Runtime) -> Topology {
     topology
 }
 
-fn build_topology_with_provider(rt: &tokio::runtime::Runtime) -> Topology {
-    let provider = DataProviderBuilder::new()
-        .read_data(
-            "voltage",
-            "Battery Voltage",
-            &DataCategory::CurrentData,
-            Constant::new(12.6).expect("constant"),
-        )
-        .build()
-        .expect("build provider");
-
-    let component = Component::new("ecu", "ECU").with_data_provider(provider);
-
-    let topology = Topology::new();
-    rt.block_on(async {
-        topology.write().await.add_component(component);
-    });
-    topology
-}
-
-fn build_provider() -> Box<dyn DataProvider> {
-    Box::new(
-        DataProviderBuilder::new()
-            .read_data(
-                "voltage",
-                "Battery Voltage",
-                &DataCategory::CurrentData,
-                Constant::new(12.6).expect("constant"),
-            )
-            .build()
-            .expect("build provider"),
-    )
-}
-
 fn bench_get_component(c: &mut Criterion) {
     let rt = make_runtime();
     let topology = build_topology(&rt);
@@ -85,35 +49,5 @@ fn bench_get_component(c: &mut Criterion) {
     });
 }
 
-fn bench_provider_read(c: &mut Criterion) {
-    let rt = make_runtime();
-    let topology = build_topology_with_provider(&rt);
-
-    c.bench_function("topology/provider_read", |b| {
-        b.to_async(&rt).iter(|| async {
-            let topo = topology.read().await;
-            let entity = topo.get_component("ecu").expect("ecu");
-            let provider = entity.data_provider().expect("provider");
-            std::hint::black_box(provider.data_read("voltage", false).await.expect("read"));
-        });
-    });
-}
-
-fn bench_data_read(c: &mut Criterion) {
-    let provider = build_provider();
-    let rt = make_runtime();
-
-    c.bench_function("topology/data_read", |b| {
-        b.to_async(&rt).iter(|| async {
-            std::hint::black_box(provider.data_read("voltage", false).await.expect("read"));
-        });
-    });
-}
-
-criterion_group!(
-    topology_benches,
-    bench_get_component,
-    bench_provider_read,
-    bench_data_read
-);
+criterion_group!(topology_benches, bench_get_component);
 criterion_main!(topology_benches);
