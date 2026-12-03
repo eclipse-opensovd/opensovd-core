@@ -99,18 +99,14 @@ curl -s http://localhost:7690/sovd/v1/components/gateway/data | jq
 curl -s http://localhost:7690/sovd/v1/components/gateway/data/sw.version | jq
 {
   "id": "sw.version",
-  "data": {
-    "value": "0.1.0-mock"
-  }
+  "data": "0.1.0-mock"
 }
 
 # Read data with schema included (error schema omitted)
 curl -s http://localhost:7690/sovd/v1/components/gateway/data/sw.version?include-schema=true | jq 'del(.schema.properties.errors.items)'
 {
   "id": "sw.version",
-  "data": {
-    "value": "0.1.0-mock"
-  },
+  "data": "0.1.0-mock",
   "schema": {
     "type": "object",
     "properties": {
@@ -118,13 +114,7 @@ curl -s http://localhost:7690/sovd/v1/components/gateway/data/sw.version?include
         "type": "string"
       },
       "data": {
-        "type": "object",
-        "properties": {
-          "value": {
-            "type": "string"
-          }
-        },
-        "required": ["value"]
+        "type": "string"
       },
       "errors": {
         "type": ["array", "null"]

@@ -56,7 +56,7 @@ async fn read_data() {
         .returning(
             json!({
                 "id": "voltage",
-                "data": {"value": 12.6}
+                "data": 12.6
             })
             .to_string(),
         )
@@ -85,7 +85,7 @@ async fn write_data() {
     client
         .component("ecu1")
         .data("param1")
-        .write(&json!({"value": 42}))
+        .write(&42)
         .unwrap()
         .send()
         .await
@@ -102,7 +102,7 @@ async fn write_data_rejected() {
         .returning((
             http::StatusCode::BAD_REQUEST,
             json!({
-                "path": "/data/value",
+                "path": "/data",
                 "error": {"error_code": "invalid-signature", "message": "bad signature"}
             })
             .to_string(),
@@ -112,7 +112,7 @@ async fn write_data_rejected() {
     let err = client
         .component("ecu1")
         .data("param1")
-        .write(&json!({"value": 42}))
+        .write(&42)
         .unwrap()
         .send()
         .await
@@ -123,7 +123,7 @@ async fn write_data_rejected() {
             details: Some(opensovd_client::ErrorDetails::Data(error)),
         } => {
             assert_eq!(status.as_u16(), 400);
-            assert_eq!(error.path.0, "/data/value");
+            assert_eq!(error.path.0, "/data");
             assert_eq!(error.error.expect("error").message, "bad signature");
         }
         other => panic!("unexpected error: {other:?}"),
@@ -149,11 +149,7 @@ async fn read_data_with_schema() {
         "type": "object",
         "properties": {
             "id": {"type": "string"},
-            "data": {
-                "type": "object",
-                "properties": {"value": {"type": "number"}},
-                "required": ["value"]
-            }
+            "data": {"type": "number"}
         },
         "required": ["id", "data"]
     });
@@ -164,7 +160,7 @@ async fn read_data_with_schema() {
         .returning(
             json!({
                 "id": "voltage",
-                "data": {"value": 12.6},
+                "data": 12.6,
                 "schema": schema
             })
             .to_string(),
