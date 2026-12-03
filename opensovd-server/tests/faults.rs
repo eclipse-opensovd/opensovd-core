@@ -23,6 +23,7 @@ use serde_json::{Map, Value};
 struct RecordingFaultProvider {
     seen: Arc<Mutex<Option<FaultFilter>>>,
     fail_list: bool,
+    read_environment_data: Option<Value>,
     read_schema: Option<Value>,
     read_errors: Vec<FaultDataError>,
 }
@@ -48,7 +49,7 @@ impl FaultProvider for RecordingFaultProvider {
         }
         Ok(FaultDetail {
             fault: fault(fault_code),
-            environment_data: None,
+            environment_data: self.read_environment_data.clone(),
             errors: self.read_errors.clone(),
             schema: self.read_schema.clone(),
         })
@@ -306,6 +307,7 @@ async fn detail_schema_uses_true_when_provider_has_no_schema() {
 #[tokio::test]
 async fn detail_maps_environment_data_errors_to_model_errors() {
     let server = server_with(RecordingFaultProvider {
+        read_environment_data: Some(serde_json::json!({ "temperature": null })),
         read_errors: vec![FaultDataError {
             path: "/temperature".into(),
             message: "sensor unavailable".into(),
@@ -316,8 +318,27 @@ async fn detail_maps_environment_data_errors_to_model_errors() {
     let (status, detail) =
         common::send(&server, Method::GET, "/sovd/v1/components/ecu/faults/P0001").await;
     assert_eq!(status, 200);
-    assert_eq!(detail["errors"][0]["path"], "/environment_data/temperature");
+    let path = detail["errors"][0]["path"].as_str().unwrap();
+    assert_eq!(path, "/environment_data/temperature");
+    assert_eq!(detail.pointer(path), Some(&Value::Null));
     assert_eq!(detail["errors"][0]["error"]["error_code"], "error-response");
+}
+
+#[tokio::test]
+async fn detail_omits_errors_without_environment_data() {
+    let server = server_with(RecordingFaultProvider {
+        read_errors: vec![FaultDataError {
+            path: "/temperature".into(),
+            message: "sensor unavailable".into(),
+        }],
+        ..RecordingFaultProvider::default()
+    })
+    .await;
+    let (status, detail) =
+        common::send(&server, Method::GET, "/sovd/v1/components/ecu/faults/P0001").await;
+    assert_eq!(status, 200);
+    assert!(detail.get("environment_data").is_none());
+    assert!(detail.get("errors").is_none());
 }
 
 #[tokio::test]

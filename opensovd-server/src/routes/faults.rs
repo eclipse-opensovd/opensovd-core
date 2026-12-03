@@ -144,11 +144,17 @@ async fn fault_read(
     let schema = query
         .include_schema
         .then(|| read_response_schema(detail.schema.unwrap_or(Value::Bool(true))));
+    // The errors point into `environment_data`, so they are only sent with it.
+    let errors = if detail.environment_data.is_some() {
+        detail.errors.into_iter().map(model_error).collect()
+    } else {
+        Vec::new()
+    };
 
     Ok(Json(FaultDetail {
         item: model_fault(detail.fault),
         environment_data: detail.environment_data,
-        errors: detail.errors.into_iter().map(model_error).collect(),
+        errors,
         schema,
     }))
 }
