@@ -34,10 +34,13 @@ pub struct Fault {
 /// A fault and its detail-only environment data.
 #[derive(Debug, Clone)]
 pub struct FaultDetail {
+    /// The requested fault.
     pub fault: Fault,
     /// Environment information, when the fault provides it.
     pub environment_data: Option<Value>,
     /// Errors of `environment_data` when that value represents an error.
+    /// They point into `environment_data`, so the server drops them when it
+    /// is `None`.
     pub errors: Vec<FaultDataError>,
     /// JSON Schema 2020-12 of `environment_data`, not of the detail response.
     /// The server puts it in place of `environment_data` in the response
