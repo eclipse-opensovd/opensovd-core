@@ -8,7 +8,6 @@
 //! withdraws its announcement.
 
 use std::collections::HashMap;
-use std::mem;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
@@ -22,7 +21,6 @@ use opensovd_extra::{Federation, Upstream, UpstreamProxy};
 use opensovd_server::Body;
 use tokio::sync::Semaphore;
 use tokio::task::{AbortHandle, JoinSet};
-use tokio::time::MissedTickBehavior;
 use tower::ServiceExt;
 
 const TARGET: &str = "mdns";
@@ -40,9 +38,8 @@ pub struct Timeouts {
     pub discovery: Duration,
 }
 
-/// The gateway's own announcement name as it is now, which a conflict with
-/// another server's announcement may change.
-pub type OwnName = Arc<dyn Fn() -> String + Send + Sync>;
+/// Whether an endpoint reaches the gateway's own listener.
+pub type OwnEndpoint = Arc<dyn Fn(SocketAddr) -> bool + Send + Sync>;
 
 /// How many servers are probed at once.
 const PROBES: usize = 8;
@@ -56,15 +53,12 @@ struct Pace {
     first_retry: Duration,
     /// The longest wait between the probes of a server.
     last_retry: Duration,
-    /// How often to look whether the gateway's own announcement was renamed.
-    own_check: Duration,
 }
 
 impl Pace {
     const DEFAULT: Self = Self {
         first_retry: Duration::from_secs(1),
         last_retry: Duration::from_secs(60),
-        own_check: Duration::from_secs(1),
     };
 
     /// The wait after a failed probe that was made `waited` after the one
@@ -122,7 +116,7 @@ impl Discovery {
     pub fn start(
         browser: Browser,
         federation: Arc<Federation>,
-        own: Option<OwnName>,
+        own: Option<OwnEndpoint>,
         timeouts: Timeouts,
     ) -> Self {
         let probe: Probe = Arc::new(
@@ -163,7 +157,7 @@ struct Pending {
 /// What discovery knows, and does with the events of the browser.
 struct State {
     federation: Arc<Federation>,
-    own: Option<OwnName>,
+    own: Option<OwnEndpoint>,
     timeouts: Timeouts,
     probe: Probe,
     pace: Pace,
@@ -175,28 +169,16 @@ struct State {
     /// The probes under way or to be made again, by server. A server that is
     /// removed or announced again leaves no stale probe that could add it.
     pending: HashMap<String, Pending>,
-    /// The announcements of what was taken for the gateway itself, to use
-    /// them if the gateway turns out to be named otherwise.
-    skipped: HashMap<String, DiscoveredServer>,
-    /// The gateway's own name when last looked at.
-    own_name: Option<String>,
     probes: JoinSet<Probed>,
     permits: Arc<Semaphore>,
     seq: u64,
 }
 
 async fn run(mut events: impl Events, mut state: State) {
-    // A rename of the gateway's own announcement comes with no event, so it
-    // is looked for now and then.
-    let mut own_check = tokio::time::interval(state.pace.own_check);
-    own_check.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    // Not at once, as the name was just looked at.
-    own_check.reset();
     loop {
         tokio::select! {
             event = events.next() => match event {
                 Some(event) => {
-                    state.own_changed();
                     state.event(event);
                 }
                 None => break,
@@ -204,11 +186,9 @@ async fn run(mut events: impl Events, mut state: State) {
             Some(done) = state.probes.join_next(), if !state.probes.is_empty() => {
                 // A probe that was aborted has been replaced or removed.
                 if let Ok(probed) = done {
-                    state.own_changed();
                     state.probed(probed);
                 }
             }
-            _ = own_check.tick(), if state.own.is_some() => state.own_changed(),
         }
     }
 }
@@ -216,12 +196,11 @@ async fn run(mut events: impl Events, mut state: State) {
 impl State {
     fn new(
         federation: Arc<Federation>,
-        own: Option<OwnName>,
+        own: Option<OwnEndpoint>,
         timeouts: Timeouts,
         probe: Probe,
         pace: Pace,
     ) -> Self {
-        let own_name = own.as_ref().map(|own| own());
         Self {
             federation,
             own,
@@ -231,40 +210,22 @@ impl State {
             known: HashMap::new(),
             rejected: HashMap::new(),
             pending: HashMap::new(),
-            skipped: HashMap::new(),
-            own_name,
             probes: JoinSet::new(),
             permits: Arc::new(Semaphore::new(PROBES)),
             seq: 0,
         }
     }
 
-    fn is_own(&self, fullname: &str) -> bool {
-        self.own_name.as_deref() == Some(fullname)
-    }
-
-    /// Follows a rename of the gateway's own announcement: the server that
-    /// kept the name it had is an upstream, and the gateway is none.
-    fn own_changed(&mut self) {
-        let Some(now) = self.own.as_ref().map(|own| own()) else {
-            return;
-        };
-        if self.own_name.as_deref() == Some(now.as_str()) {
-            return;
-        }
-        self.own_name = Some(now.clone());
-        self.forget(&now);
-        self.skipped.remove(&now);
-        for (_, server) in mem::take(&mut self.skipped) {
-            self.probe(server, Duration::ZERO);
-        }
+    fn is_own(&self, server: &DiscoveredServer) -> bool {
+        self.own.as_ref().is_some_and(|own| {
+            address(&server.addresses).is_some_and(|ip| own(SocketAddr::new(ip, server.port)))
+        })
     }
 
     fn event(&mut self, event: BrowseEvent) {
         match event {
             BrowseEvent::Resolved(server) => {
-                if self.is_own(&server.fullname) {
-                    self.skipped.insert(server.fullname.clone(), server);
+                if self.is_own(&server) {
                     return;
                 }
                 if let Some(pending) = self.pending.get(&server.fullname) {
@@ -287,7 +248,6 @@ impl State {
                 self.probe(server, Duration::ZERO);
             }
             BrowseEvent::Removed(fullname) => {
-                self.skipped.remove(&fullname);
                 self.forget(&fullname);
             }
             _ => {}
@@ -359,6 +319,10 @@ impl State {
             _ => return,
         };
         self.pending.remove(&name);
+        if self.is_own(&server) {
+            self.forget(&name);
+            return;
+        }
         match result {
             Ok((api, upstream)) => {
                 tracing::info!(
@@ -531,7 +495,6 @@ mod tests {
     struct Harness {
         events: mpsc::UnboundedSender<BrowseEvent>,
         federation: Arc<Federation>,
-        own: Arc<Mutex<String>>,
         calls: Arc<Mutex<Vec<DiscoveredServer>>>,
         task: JoinHandle<()>,
     }
@@ -565,32 +528,27 @@ mod tests {
                     Ok((api, Upstream::new(proxy.into_service())))
                 })
             });
-            let own = Arc::new(Mutex::new(GATEWAY.to_owned()));
-            let own_source = Arc::clone(&own);
-            let own_name: OwnName = Arc::new(move || own_source.lock().unwrap().clone());
+            let own: OwnEndpoint = Arc::new(|endpoint| {
+                endpoint.port() == 1
+                    && ["192.0.2.10", "192.0.2.11"]
+                        .iter()
+                        .any(|ip| endpoint.ip() == ip.parse::<IpAddr>().unwrap())
+            });
             let federation = Arc::new(Federation::new(Vec::new(), Topology::default()).unwrap());
             let pace = Pace {
                 first_retry: ms(20),
                 last_retry: ms(80),
-                own_check: ms(10),
             };
             let timeouts = Timeouts {
                 connect: Duration::from_secs(1),
                 discovery: Duration::from_secs(1),
             };
-            let state = State::new(
-                Arc::clone(&federation),
-                Some(own_name),
-                timeouts,
-                probe,
-                pace,
-            );
+            let state = State::new(Arc::clone(&federation), Some(own), timeouts, probe, pace);
             let (events, receiver) = mpsc::unbounded_channel();
             let task = tokio::spawn(run(receiver, state));
             Self {
                 events,
                 federation,
-                own,
                 calls,
                 task,
             }
@@ -636,11 +594,17 @@ mod tests {
         DiscoveredServer::new(fullname, port)
     }
 
+    fn at(fullname: &str, port: u16, ip: &str) -> DiscoveredServer {
+        let mut server = server(fullname, port);
+        server.addresses.push(ip.parse().unwrap());
+        server
+    }
+
     #[tokio::test]
     async fn the_own_announcement_is_skipped() {
         let harness = Harness::start(|_, _| (Duration::ZERO, true));
 
-        harness.send(BrowseEvent::Resolved(server(GATEWAY, 1)));
+        harness.send(BrowseEvent::Resolved(at(GATEWAY, 1, "192.0.2.10")));
         harness.send(BrowseEvent::Resolved(server(SERVER, 2)));
 
         assert!(harness.takes(SERVER).await);
@@ -649,17 +613,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_server_that_kept_the_name_of_a_renamed_gateway_is_added() {
+    async fn a_multihomed_gateway_is_skipped_without_hiding_a_peer_with_the_same_name() {
         let harness = Harness::start(|_, _| (Duration::ZERO, true));
-        harness.send(BrowseEvent::Resolved(server(GATEWAY, 1)));
-        tokio::time::sleep(ms(50)).await;
-        assert_eq!(harness.calls(), []);
-
-        // No event follows the rename.
-        "gw (2)._sovd._tcp.local.".clone_into(&mut harness.own.lock().unwrap());
+        let renamed = "gw (2)._sovd._tcp.local.";
+        harness.send(BrowseEvent::Resolved(at(renamed, 1, "192.0.2.10")));
+        harness.send(BrowseEvent::Resolved(at(GATEWAY, 1, "192.0.2.11")));
+        let peer = at(GATEWAY, 1, "192.0.2.20");
+        harness.send(BrowseEvent::Resolved(peer.clone()));
 
         assert!(harness.takes(GATEWAY).await);
-        assert_eq!(harness.calls(), [server(GATEWAY, 1)]);
+        assert_eq!(harness.calls(), [peer]);
+        assert!(!harness.take(renamed));
     }
 
     #[tokio::test]
