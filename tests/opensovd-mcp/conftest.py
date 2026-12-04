@@ -8,7 +8,6 @@ ready-banner plumbing of the generic harness is disabled.
 """
 
 import pytest
-from opensovd_e2e import spawn_process
 
 
 @pytest.fixture(scope="module")
@@ -17,11 +16,5 @@ def crate_binary() -> str:
 
 
 @pytest.fixture(scope="module")
-def mcp(request, crate_binary, binary_args):
-    proc = spawn_process(
-        request.config,
-        binary_args,
-        crate=crate_binary,
-    )
-    yield proc
-    proc.close()
+def mcp(process):
+    return process

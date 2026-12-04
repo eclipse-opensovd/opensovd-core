@@ -11,16 +11,11 @@ import json
 import re
 import time
 from dataclasses import dataclass
-from pathlib import Path
 
 import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
-from fixtures import default_binary_args
-
-PROJECT_ROOT = Path(__file__).parents[3]
-POLICY_FILE = PROJECT_ROOT / "examples" / "server" / "auth" / "sovd_authz.rego"
-POLICY_DATA = PROJECT_ROOT / "examples" / "server" / "auth" / "sovd_data.json"
+from helpers import default_binary_args
 
 
 @dataclass(frozen=True)
@@ -65,6 +60,7 @@ def binary_args(request, tmp_path_factory):
     """Start gateway with a JWKS of all keys, the example Rego policy and mock entities."""
     jwks = tmp_path_factory.mktemp("auth") / "jwks.json"
     jwks.write_text(json.dumps({"keys": [key.jwk() for key in KEYS]}))
+    example = request.config.rootpath / "examples" / "server" / "auth"
     return default_binary_args(
         request.config,
         "--mock",
@@ -73,9 +69,9 @@ def binary_args(request, tmp_path_factory):
         "--auth-issuer",
         "OpenSOVD",
         "--auth-policy",
-        str(POLICY_FILE),
+        str(example / "sovd_authz.rego"),
         "--auth-policy-data",
-        str(POLICY_DATA),
+        str(example / "sovd_data.json"),
     )
 
 

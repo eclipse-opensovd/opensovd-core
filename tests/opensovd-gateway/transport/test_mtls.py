@@ -11,7 +11,7 @@ import ssl
 
 import httpx
 import pytest
-from fixtures import default_binary_args
+from helpers import default_binary_args
 
 
 @pytest.fixture(scope="module")

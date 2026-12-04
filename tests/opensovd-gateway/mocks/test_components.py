@@ -1,17 +1,9 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Contributors to the Eclipse Foundation
 # SPDX-License-Identifier: Apache-2.0
 
-"""Tests for the --mock CLI option that populates the topology for testing."""
+"""Tests for the components of the mock topology."""
 
-import jsonschema
-import pytest
-from fixtures import default_binary_args
-
-
-@pytest.fixture(scope="module")
-def binary_args(request):
-    """Enable mock entities for all tests in this module."""
-    return default_binary_args(request.config, "--mock")
+from helpers import validate_schema
 
 
 def find_component(items, component_id):
@@ -36,9 +28,7 @@ def test_root_capabilities_with_schema(client):
     """Test that /v1 returns valid schema when requested."""
     response = client.get("/v1", params={"include-schema": "true"})
     assert response.status_code == 200
-    data = response.json()
-    assert "schema" in data
-    jsonschema.validate(instance=data, schema=data["schema"], cls=jsonschema.Draft202012Validator)
+    validate_schema(response.json())
 
 
 def test_list_components(client):
@@ -56,8 +46,7 @@ def test_list_components_with_schema(client):
     assert response.status_code == 200
     data = response.json()
     assert "items" in data
-    assert "schema" in data
-    jsonschema.validate(instance=data, schema=data["schema"], cls=jsonschema.Draft202012Validator)
+    validate_schema(data)
 
 
 def test_list_components_have_tags(client):

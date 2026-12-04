@@ -1,11 +1,12 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Contributors to the Eclipse Foundation
 # SPDX-License-Identifier: Apache-2.0
 
-"""OpenSOVD-core test helpers: server startup-banner pattern, URL mapping, --url args."""
+"""OpenSOVD-core test helpers: startup-banner pattern, URL mapping, --url args, schema check."""
 
 import re
 import shlex
 
+import jsonschema
 import pytest
 
 # The OpenSOVD server announces its bound address on stdout in this form:
@@ -42,3 +43,9 @@ def default_binary_args(config: pytest.Config, *extra: str) -> list[str]:
         return [*args]
     scheme = "https" if has("--tls-cert") else "http"
     return ["--url", f"{scheme}://127.0.0.1:0/sovd", *args]
+
+
+def validate_schema(data: dict) -> None:
+    """Validate response data against the schema it carries."""
+    assert "schema" in data, "expected schema with include-schema=true"
+    jsonschema.validate(instance=data, schema=data["schema"], cls=jsonschema.Draft202012Validator)

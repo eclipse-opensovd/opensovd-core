@@ -10,7 +10,7 @@ import sys
 import time
 
 import pytest
-from fixtures import LISTENING_PATTERN, default_binary_args
+from helpers import LISTENING_PATTERN, default_binary_args
 from opensovd_e2e import spawn_process
 
 pytestmark = pytest.mark.skipif(

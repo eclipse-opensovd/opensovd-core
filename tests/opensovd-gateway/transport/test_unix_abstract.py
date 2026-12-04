@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Contributors to the Eclipse Foundation
 # SPDX-License-Identifier: Apache-2.0
 
-"""Tests for the --unix-socket CLI option with abstract socket addresses."""
+"""Tests for the Unix socket transport on an abstract address."""
 
 import sys
 import uuid

@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Contributors to the Eclipse Foundation
 # SPDX-License-Identifier: Apache-2.0
 
-"""Tests for the --url CLI option (TCP transport)."""
+"""Tests for the TCP transport."""
 
 import pytest
 

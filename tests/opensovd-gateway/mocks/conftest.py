@@ -4,7 +4,7 @@
 """Shared fixtures for tests that run the gateway with mock entities."""
 
 import pytest
-from fixtures import default_binary_args
+from helpers import default_binary_args
 
 
 @pytest.fixture(scope="module")
