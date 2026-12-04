@@ -23,23 +23,55 @@ pub struct CorsArgs {
 #[group(skip)]
 struct Options {
     /// Allowed CORS origins. Use '*' for any origin.
-    #[arg(id = "cors_origin", help_heading = HEADING, long = "cors-origin", value_name = "ORIGIN")]
+    #[arg(
+        id = "cors_origin",
+        help_heading = HEADING,
+        long = "cors-origin",
+        value_name = "ORIGIN",
+        env = "SOVD_CORS_ORIGIN",
+        value_delimiter = ','
+    )]
     origins: Vec<String>,
 
     /// Allowed CORS methods. Use '*' for any method.
-    #[arg(id = "cors_method", help_heading = HEADING, long = "cors-method", value_name = "METHOD")]
+    #[arg(
+        id = "cors_method",
+        help_heading = HEADING,
+        long = "cors-method",
+        value_name = "METHOD",
+        env = "SOVD_CORS_METHOD",
+        value_delimiter = ','
+    )]
     methods: Vec<String>,
 
     /// Allowed CORS headers. Use '*' for any header.
-    #[arg(id = "cors_header", help_heading = HEADING, long = "cors-header", value_name = "HEADER")]
+    #[arg(
+        id = "cors_header",
+        help_heading = HEADING,
+        long = "cors-header",
+        value_name = "HEADER",
+        env = "SOVD_CORS_HEADER",
+        value_delimiter = ','
+    )]
     headers: Vec<String>,
 
     /// Allow credentials in CORS requests.
-    #[arg(id = "cors_credentials", help_heading = HEADING, long = "cors-credentials")]
+    #[arg(
+        id = "cors_credentials",
+        help_heading = HEADING,
+        long = "cors-credentials",
+        env = "SOVD_CORS_CREDENTIALS"
+    )]
     credentials: bool,
 
     /// Max age for CORS preflight cache in seconds.
-    #[arg(id = "cors_max_age", help_heading = HEADING, long = "cors-max-age", value_name = "SECONDS")]
+    #[arg(
+        id = "cors_max_age",
+        help_heading = HEADING,
+        long = "cors-max-age",
+        value_name = "SECONDS",
+        env = "SOVD_CORS_MAX_AGE"
+    )]
     max_age: Option<u64>,
 }
 

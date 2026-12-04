@@ -44,7 +44,7 @@ struct Options {
 
     /// Serve static files from a directory.
     /// Format: PATH:DIRECTORY (e.g., "/ui:./webui/dist")
-    #[arg(long)]
+    #[arg(long, env = "SOVD_SERVE_DIR")]
     serve_dir: Option<String>,
 
     #[command(flatten)]

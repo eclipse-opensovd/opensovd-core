@@ -61,6 +61,7 @@ pub struct AuthArgs {
         long = "auth-policy",
         value_name = "FILE",
         env = "SOVD_AUTH_POLICY",
+        value_delimiter = ',',
         requires = "auth_jwks"
     )]
     policy: Vec<PathBuf>,
@@ -72,6 +73,7 @@ pub struct AuthArgs {
         long = "auth-policy-data",
         value_name = "FILE",
         env = "SOVD_AUTH_POLICY_DATA",
+        value_delimiter = ',',
         requires = "auth_policy"
     )]
     policy_data: Vec<PathBuf>,

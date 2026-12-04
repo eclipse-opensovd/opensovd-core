@@ -46,6 +46,7 @@ pub struct TlsArgs {
         long = "tls-client-ca",
         value_name = "FILE",
         env = "SOVD_TLS_CLIENT_CA",
+        value_delimiter = ',',
         requires = "tls_cert"
     )]
     client_ca: Vec<PathBuf>,
@@ -56,6 +57,7 @@ pub struct TlsArgs {
         help_heading = HEADING,
         long = "tls-client-auth",
         value_name = "MODE",
+        env = "SOVD_TLS_CLIENT_AUTH",
         default_value = "required",
         requires = "tls_client_ca"
     )]
