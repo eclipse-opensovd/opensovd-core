@@ -337,10 +337,15 @@ export LLVM_PROFILE_FILE="$CARGO_TARGET_DIR/{{ b }}-%p-%16m.profraw"
 {% if "integration" in tests %}uv run --locked pytest tests/opensovd-{{ b }}{% for a in usage.args %} {{ a | quote }}{% endfor %}
 {% endif -%}
 reports {{ (config_root ~ "/target/reports/" ~ b ~ "/" ~ triple ~ "/coverage") | quote }} {{ (b ~ " on " ~ triple) | quote }}
-rm -rf {{ stage | quote }} && mkdir -p {{ (stage ~ "/" ~ build_dir ~ "/deps") | quote }}
+rm -rf {{ stage | quote }} && mkdir -p {{ (stage ~ "/" ~ build_dir) | quote }}
 cp "$CARGO_TARGET_DIR"/{{ b }}-*.profraw {{ stage | quote }}
-find "$CARGO_TARGET_DIR/{{ build_dir }}" "$CARGO_TARGET_DIR/{{ build_dir }}/deps" -maxdepth 1 -type f -perm -u+x ! -name '*.so' ! -name '*.dylib' | while IFS= read -r object; do
-  "$objcopy" --only-section=__llvm_covfun --only-section=__llvm_covmap --only-section=__llvm_prf_names "$object" {{ stage | quote }}/"${object#"$CARGO_TARGET_DIR"/}"
+objects=$(find "$CARGO_TARGET_DIR/{{ build_dir }}" -maxdepth 1 -type f -perm -u+x ! -name '*.so' ! -name '*.dylib')
+{% if "unit" in tests %}test_objects=$(cargo nextest list --locked --all-features{% for c in crates %} -p {{ c }}{% endfor %} --list-type binaries-only --message-format json)
+test_objects=$(printf '%s' "$test_objects" | jq -r '."rust-binaries"[]."binary-path"')
+{% else %}test_objects=
+{% endif -%}
+printf '%s\n' "$objects" "$test_objects" | while IFS= read -r object; do
+  if [ -n "$object" ]; then "$objcopy" --only-section=__llvm_covfun --only-section=__llvm_covmap --only-section=__llvm_prf_names "$object" {{ (stage ~ "/" ~ build_dir) | quote }}/"${object##*/}"; fi
 done
 tar -czf {{ (stage ~ ".tar.gz") | quote }} -C {{ stage | quote }} . && rm -rf {{ stage | quote }}
 {% endfor -%}
