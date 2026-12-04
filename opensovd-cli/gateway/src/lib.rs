@@ -24,6 +24,8 @@
 //! [`run_with_auth_and_shutdown`] instead, and may not combine it with `--auth-jwks`.
 
 pub mod cli;
+#[cfg(feature = "mdns")]
+mod discovery;
 mod upstream;
 
 use opensovd_core::Topology;
@@ -159,13 +161,21 @@ async fn serve(
 
     let listener = args.listen().await?;
     #[cfg(feature = "mdns")]
-    let mdns = args.mdns(&listener)?;
+    let announcement = args.mdns(&listener)?;
     builder = builder.listener(listener);
     builder = builder.topology(topology.clone());
     // after auth, so that forwarded requests are authorized like any other
-    if let Some(federation) = create_federation(&cli.upstream, topology)? {
-        builder = builder.inner_layer(federation);
+    let federation = create_federation(&cli.upstream, topology)?;
+    if let Some(federation) = &federation {
+        builder = builder.inner_layer(federation.clone());
     }
+    #[cfg(feature = "mdns")]
+    let mdns = Mdns {
+        announcement,
+        discovery: configure_discovery(&cli, federation.as_ref())?,
+    };
+    #[cfg(not(feature = "mdns"))]
+    let _ = federation;
 
     let cors = args.cors();
     if cors.is_some() {
@@ -177,13 +187,12 @@ async fn serve(
     }
 
     #[cfg(feature = "mdns")]
-    let (announcer_tx, announcer_rx) =
-        tokio::sync::oneshot::channel::<Option<opensovd_extra::MdnsAnnouncer>>();
+    let (mdns_tx, mdns_rx) = tokio::sync::oneshot::channel::<MdnsRunning>();
     builder = builder.shutdown(async move {
         shutdown.await;
         #[cfg(feature = "mdns")]
-        if let Ok(Some(announcer)) = announcer_rx.await {
-            announcer.shutdown().await;
+        if let Ok(running) = mdns_rx.await {
+            running.shutdown().await;
         }
     });
 
@@ -195,19 +204,7 @@ async fn serve(
         .build()?;
 
     #[cfg(feature = "mdns")]
-    {
-        use anyhow::Context;
-
-        let announcer = match mdns {
-            Some(mdns) => Some(
-                mdns.announce()
-                    .await
-                    .context("failed to announce via mDNS")?,
-            ),
-            None => None,
-        };
-        let _ = announcer_tx.send(announcer);
-    }
+    let _ = mdns_tx.send(mdns.start().await?);
 
     libcli::notify_ready();
     server.serve().await?;
@@ -236,15 +233,113 @@ async fn configure_topology(cli: &cli::Cli) -> Topology {
 }
 
 /// The layer that forwards to the upstreams, if there are any.
+/// What the gateway does via mDNS once it serves.
+#[cfg(feature = "mdns")]
+struct Mdns {
+    /// Its own announcement, with `--mdns`.
+    announcement: Option<opensovd_extra::Announcement>,
+    /// The search for upstreams, with `--enable-mdns-upstream-discovery`.
+    discovery: Option<DiscoveryConfig>,
+}
+
+/// The search for upstreams via mDNS, ready to start.
+#[cfg(feature = "mdns")]
+struct DiscoveryConfig {
+    browser: opensovd_extra::Browser,
+    federation: std::sync::Arc<Federation>,
+    timeouts: discovery::Timeouts,
+}
+
+/// What runs via mDNS until the gateway shuts down.
+#[cfg(feature = "mdns")]
+struct MdnsRunning {
+    announcer: Option<opensovd_extra::MdnsAnnouncer>,
+    discovery: Option<discovery::Discovery>,
+}
+
+#[cfg(feature = "mdns")]
+impl Mdns {
+    /// Announces the gateway, then looks for upstreams but itself.
+    async fn start(self) -> anyhow::Result<MdnsRunning> {
+        use anyhow::Context;
+
+        let announcer = match self.announcement {
+            Some(announcement) => Some(
+                announcement
+                    .announce()
+                    .await
+                    .context("failed to announce via mDNS")?,
+            ),
+            None => None,
+        };
+        let discovery = self.discovery.map(|config| {
+            let own = announcer
+                .as_ref()
+                .map(|announcer| -> discovery::OwnEndpoint {
+                    std::sync::Arc::new(announcer.endpoint_source())
+                });
+            discovery::Discovery::start(config.browser, config.federation, own, config.timeouts)
+        });
+        Ok(MdnsRunning {
+            announcer,
+            discovery,
+        })
+    }
+}
+
+#[cfg(feature = "mdns")]
+impl MdnsRunning {
+    /// Stops looking for upstreams and withdraws the announcement.
+    async fn shutdown(self) {
+        drop(self.discovery);
+        if let Some(announcer) = self.announcer {
+            announcer.shutdown().await;
+        }
+    }
+}
+
+/// The search for upstreams via mDNS, if `--enable-mdns-upstream-discovery`
+/// asks for it, which adds them to `federation`.
+#[cfg(feature = "mdns")]
+fn configure_discovery(
+    cli: &cli::Cli,
+    federation: Option<&FederationLayer>,
+) -> anyhow::Result<Option<DiscoveryConfig>> {
+    use anyhow::Context;
+
+    let Some(federation) = federation.filter(|_| cli.upstream.mdns_discovery) else {
+        return Ok(None);
+    };
+    let browser = opensovd_extra::Browser::new(cli.server.mdns_interfaces())
+        .context("failed to look for upstreams via mDNS")?;
+    Ok(Some(DiscoveryConfig {
+        browser,
+        federation: std::sync::Arc::clone(federation.federation()),
+        timeouts: discovery::Timeouts {
+            connect: std::time::Duration::from_secs(cli.upstream.upstream_connect_timeout),
+            discovery: std::time::Duration::from_secs(cli.upstream.upstream_discovery_timeout),
+        },
+    }))
+}
+
 fn create_federation(
     upstream: &cli::UpstreamArgs,
     topology: Topology,
 ) -> anyhow::Result<Option<FederationLayer>> {
     let upstreams = upstream::configured(&upstream.config()?)?;
-    if upstreams.is_empty() {
+    #[cfg(feature = "mdns")]
+    let (discovers, forward_authorization) = (
+        upstream.mdns_discovery,
+        upstream.mdns_discovery_forward_authorization,
+    );
+    #[cfg(not(feature = "mdns"))]
+    let (discovers, forward_authorization) = (false, false);
+    if upstreams.is_empty() && !discovers {
         return Ok(None);
     }
-    let federation = Federation::new(upstreams, topology)?.into_layer();
+    let federation = Federation::new(upstreams, topology)?
+        .forward_authorization_to_discovered(forward_authorization)
+        .into_layer();
     Ok(Some(federation))
 }
 

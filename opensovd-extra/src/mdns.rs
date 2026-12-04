@@ -18,6 +18,24 @@
 //! # Ok(())
 //! # }
 //! ```
+//!
+//! A [`Browser`] finds the SOVD servers that others announce:
+//!
+//! ```no_run
+//! # async fn run() -> Result<(), opensovd_extra::MdnsError> {
+//! use opensovd_extra::mdns::{BrowseEvent, Browser};
+//!
+//! let mut browser = Browser::new(Vec::<String>::new())?;
+//! while let Some(event) = browser.next().await {
+//!     match event {
+//!         BrowseEvent::Resolved(server) => println!("{server:?}"),
+//!         BrowseEvent::Removed(fullname) => println!("{fullname} left"),
+//!         _ => {}
+//!     }
+//! }
+//! # Ok(())
+//! # }
+//! ```
 
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
@@ -26,8 +44,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use mdns_sd::{
-    DaemonEvent, DnsNameChange, IfKind, RRType, Receiver, ServiceDaemon, ServiceInfo, TxtProperty,
-    UnregisterStatus,
+    DaemonEvent, DnsNameChange, IfKind, RRType, Receiver, ResolvedService, ServiceDaemon,
+    ServiceEvent, ServiceInfo, TxtProperty, UnregisterStatus,
 };
 
 /// DNS-SD service type of an SOVD server.
@@ -42,7 +60,7 @@ const UNREGISTER_TIMEOUT: Duration = Duration::from_secs(1);
 const ANNOUNCE_TIMEOUT: Duration = Duration::from_secs(5);
 const GOODBYE_REPEAT: Duration = Duration::from_millis(150);
 
-/// Error returned when a service cannot be announced.
+/// Error returned when a service cannot be announced or browsed.
 #[derive(Debug, thiserror::Error)]
 pub enum MdnsError {
     #[error("invalid mDNS host {0:?}: expected 1-58 letters, digits or inner hyphens")]
@@ -237,6 +255,7 @@ impl Announcement {
             fullname: current_fullname,
             host: current,
             stopping,
+            announcement: self,
         })
     }
 
@@ -318,6 +337,21 @@ impl Announcement {
             IpAddr::V4(_) => ip.is_ipv4(),
             IpAddr::V6(_) => !self.ipv6_only || ip.is_ipv6(),
         }
+    }
+
+    fn accepts_endpoint(
+        &self,
+        endpoint: SocketAddr,
+        is_local: impl FnOnce(IpAddr) -> bool,
+    ) -> bool {
+        let ip = endpoint.ip().to_canonical();
+        let bound = self.addr.ip();
+        endpoint.port() == self.addr.port()
+            && if bound.is_unspecified() {
+                self.family_matches(ip) && is_local(ip)
+            } else {
+                ip == bound
+            }
     }
 
     fn check_access_url(&self, host: &str) -> Result<(), MdnsError> {
@@ -624,9 +658,27 @@ pub struct MdnsAnnouncer {
     fullname: Arc<Mutex<String>>,
     host: Arc<Mutex<String>>,
     stopping: Arc<AtomicBool>,
+    announcement: Announcement,
 }
 
 impl MdnsAnnouncer {
+    /// A function that checks whether an endpoint reaches the announced listener.
+    ///
+    /// Wildcard listeners follow local address changes. A different server using
+    /// the same service name is not excluded unless its endpoint is local too.
+    pub fn endpoint_source(&self) -> impl Fn(SocketAddr) -> bool + Send + Sync + 'static {
+        let announcement = self.announcement.clone();
+        move |endpoint| {
+            announcement.accepts_endpoint(endpoint, |ip| {
+                if_addrs::get_if_addrs().is_ok_and(|interfaces| {
+                    interfaces
+                        .iter()
+                        .any(|interface| interface.ip().to_canonical() == ip)
+                })
+            })
+        }
+    }
+
     /// Sends goodbye packets and stops the responder.
     ///
     /// If the returned future is dropped early, the announcement is withdrawn
@@ -662,6 +714,19 @@ impl MdnsAnnouncer {
         }
     }
 
+    /// A function that returns the full DNS-SD name of the service, such as
+    /// `abc123456789._sovd._tcp.local.`, as it is when called, for what has
+    /// to follow a rename after a conflict.
+    pub fn fullname_source(&self) -> impl Fn() -> String + Send + Sync + 'static {
+        let fullname = Arc::clone(&self.fullname);
+        move || {
+            fullname
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+        }
+    }
+
     /// Current instance and host, including renames after a conflict.
     fn names(&self) -> (String, String) {
         let fullname = self.fullname.lock().unwrap_or_else(PoisonError::into_inner);
@@ -685,6 +750,158 @@ impl Drop for MdnsAnnouncer {
         self.stopping.store(true, Ordering::Release);
         if let Some(daemon) = self.daemon.take() {
             let _ = daemon.unregister(&self.registered);
+            let _ = daemon.shutdown();
+        }
+    }
+}
+
+/// An SOVD server that a [`Browser`] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DiscoveredServer {
+    /// The full DNS-SD name, such as `abc123456789._sovd._tcp.local.`, which
+    /// names the server until it is removed.
+    pub fullname: String,
+    /// The addresses of the server, IPv4 first.
+    pub addresses: Vec<IpAddr>,
+    /// The port of the server.
+    pub port: u16,
+    /// The `identification` TXT value, such as the VIN.
+    pub identification: Option<String>,
+    /// The `accessurl` TXT value, such as `http://host.local:7690/sovd`, the
+    /// parent of `version-info`.
+    pub access_url: Option<String>,
+}
+
+impl DiscoveredServer {
+    /// A server named `fullname` at `port`, with no addresses or TXT values
+    /// yet, which can be set on its fields.
+    #[must_use]
+    pub fn new(fullname: impl Into<String>, port: u16) -> Self {
+        Self {
+            fullname: fullname.into(),
+            addresses: Vec::new(),
+            port,
+            identification: None,
+            access_url: None,
+        }
+    }
+
+    /// The scheme and path of [`Self::access_url`], such as `http` and
+    /// `/sovd`. The path is empty for the root, and `None` without an
+    /// `accessurl` or with one that is no URL.
+    #[must_use]
+    pub fn access(&self) -> Option<(&str, &str)> {
+        let (scheme, rest) = self.access_url.as_deref()?.split_once("://")?;
+        let path = rest.find('/').and_then(|at| rest.get(at..)).unwrap_or("");
+        let path = path.trim_end_matches('/');
+        (!scheme.is_empty()).then_some((scheme, path))
+    }
+
+    fn of(service: &ResolvedService) -> Self {
+        let mut addresses: Vec<IpAddr> = service
+            .get_addresses()
+            .iter()
+            .map(mdns_sd::ScopedIp::to_ip_addr)
+            .collect();
+        addresses.sort_by_key(|ip| (ip.is_ipv6(), *ip));
+        let txt = |key| service.get_property_val_str(key).map(str::to_owned);
+        Self {
+            fullname: service.get_fullname().to_owned(),
+            addresses,
+            port: service.get_port(),
+            identification: txt("identification"),
+            access_url: txt("accessurl"),
+        }
+    }
+}
+
+/// What a [`Browser`] learns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum BrowseEvent {
+    /// A server was found, or what is known about it changed.
+    Resolved(DiscoveredServer),
+    /// The server of this full name withdrew its announcement.
+    Removed(String),
+}
+
+/// Finds the SOVD servers announced via mDNS, see [`SERVICE_TYPE`].
+///
+/// Dropping it stops looking.
+pub struct Browser {
+    daemon: Option<ServiceDaemon>,
+    events: Receiver<ServiceEvent>,
+}
+
+impl Browser {
+    /// Starts looking on `interfaces`, or on all interfaces but loopback if
+    /// there are none.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the responder cannot start.
+    pub fn new<I, S>(interfaces: I) -> Result<Self, MdnsError>
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let interfaces: Vec<IfKind> = interfaces
+            .into_iter()
+            .map(|name| IfKind::Name(name.into()))
+            .collect();
+        let daemon = ServiceDaemon::new()?;
+        let browse = || -> Result<Receiver<ServiceEvent>, MdnsError> {
+            if !interfaces.is_empty() {
+                daemon.disable_interface(IfKind::All)?;
+                daemon.enable_interface(interfaces)?;
+            }
+            daemon.disable_interface(vec![IfKind::LoopbackV4, IfKind::LoopbackV6])?;
+            Ok(daemon.browse(SERVICE_TYPE)?)
+        };
+        match browse() {
+            Ok(events) => {
+                tracing::info!(target: TARGET, service = %SERVICE_TYPE, "Browsing");
+                Ok(Self {
+                    daemon: Some(daemon),
+                    events,
+                })
+            }
+            Err(e) => {
+                let _ = daemon.shutdown();
+                Err(e)
+            }
+        }
+    }
+
+    /// The next server found or removed, or `None` once the responder
+    /// stopped.
+    pub async fn next(&mut self) -> Option<BrowseEvent> {
+        loop {
+            match self.events.recv_async().await.ok()? {
+                ServiceEvent::ServiceResolved(service) if service.is_valid() => {
+                    return Some(BrowseEvent::Resolved(DiscoveredServer::of(&service)));
+                }
+                ServiceEvent::ServiceRemoved(_, fullname) => {
+                    return Some(BrowseEvent::Removed(fullname));
+                }
+                ServiceEvent::SearchStopped(_) => return None,
+                _ => {}
+            }
+        }
+    }
+}
+
+impl std::fmt::Debug for Browser {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Browser").finish_non_exhaustive()
+    }
+}
+
+impl Drop for Browser {
+    fn drop(&mut self) {
+        if let Some(daemon) = self.daemon.take() {
+            let _ = daemon.stop_browse(SERVICE_TYPE);
             let _ = daemon.shutdown();
         }
     }
@@ -770,6 +987,30 @@ mod tests {
 
     fn wildcard() -> SocketAddr {
         SocketAddr::from((Ipv4Addr::UNSPECIFIED, 7690))
+    }
+
+    #[test]
+    fn own_endpoints_follow_listener_address_family_and_port() {
+        let local = |ip: IpAddr| {
+            ["192.0.2.10", "192.0.2.11", "2001:db8::1"]
+                .iter()
+                .any(|candidate| ip == candidate.parse::<IpAddr>().unwrap())
+        };
+        let v4 = Announcement::new(wildcard());
+        for endpoint in ["192.0.2.10:7690", "192.0.2.11:7690"] {
+            assert!(v4.accepts_endpoint(endpoint.parse().unwrap(), local));
+        }
+        for endpoint in ["192.0.2.20:7690", "192.0.2.10:7691", "[2001:db8::1]:7690"] {
+            assert!(!v4.accepts_endpoint(endpoint.parse().unwrap(), local));
+        }
+        let v6 = Announcement::new("[::]:7690".parse().unwrap()).ipv6_only(true);
+        assert!(v6.accepts_endpoint("[2001:db8::1]:7690".parse().unwrap(), local));
+        assert!(!v6.accepts_endpoint("192.0.2.10:7690".parse().unwrap(), local));
+        let dual = Announcement::new("[::]:7690".parse().unwrap());
+        assert!(dual.accepts_endpoint("192.0.2.10:7690".parse().unwrap(), local));
+        let specific = Announcement::new("192.0.2.10:7690".parse().unwrap());
+        assert!(specific.accepts_endpoint("192.0.2.10:7690".parse().unwrap(), |_| false));
+        assert!(!specific.accepts_endpoint("192.0.2.11:7690".parse().unwrap(), local));
     }
 
     #[test]
@@ -895,6 +1136,33 @@ mod tests {
             let access = Announcement::new(wildcard()).access("http", path);
             assert_eq!(access.access_url("gw"), url);
         }
+    }
+
+    #[test]
+    fn access_splits_scheme_and_path() {
+        let server = |url: Option<&str>| {
+            let mut server = DiscoveredServer::new("x._sovd._tcp.local.", 7690);
+            server.access_url = url.map(str::to_owned);
+            server
+        };
+        let access = |url| {
+            server(url)
+                .access()
+                .map(|(s, p)| (s.to_owned(), p.to_owned()))
+        };
+        let pair = |s: &str, p: &str| Some((s.to_owned(), p.to_owned()));
+
+        assert_eq!(
+            access(Some("http://h.local:7690/sovd")),
+            pair("http", "/sovd")
+        );
+        assert_eq!(
+            access(Some("https://h.local:1/a/b/")),
+            pair("https", "/a/b")
+        );
+        assert_eq!(access(Some("http://h.local:7690")), pair("http", ""));
+        assert_eq!(access(Some("h.local:7690/sovd")), None);
+        assert_eq!(access(None), None);
     }
 
     #[test]
