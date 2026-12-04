@@ -4,7 +4,6 @@
 """Generic pytest plugin for end-to-end testing of OpenSOVD binaries."""
 
 import re
-import shlex
 from collections.abc import Iterable, Iterator
 
 import pytest
@@ -21,11 +20,6 @@ def pytest_addoption(parser):
         "--opensovd-run",
         default=None,
         help="Command prefix to run instead of building from source; test args are appended",
-    )
-    parser.addoption(
-        "--opensovd-args",
-        default="",
-        help="Additional arguments to pass to the binary",
     )
     parser.addoption(
         "--opensovd-profile",
@@ -64,13 +58,13 @@ def crate_binary() -> str | None:
 
 
 @pytest.fixture(scope="module")
-def binary_args(request) -> list[str]:
+def binary_args() -> list[str]:
     """Arguments passed to the binary.
 
-    Generic default is just the ``--opensovd-args`` passthrough. Consumers
-    override to inject binary-specific defaults (e.g. a server ``--url``).
+    Generic default is none. Consumers override to inject binary-specific
+    defaults (e.g. a server ``--url``).
     """
-    return shlex.split(request.config.getoption("--opensovd-args"))
+    return []
 
 
 @pytest.fixture(scope="module")

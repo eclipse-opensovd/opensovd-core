@@ -11,7 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from fixtures import LISTENING_PATTERN
+from helpers import LISTENING_PATTERN
 from opensovd_e2e import NetworkNamespace, ProcessUnderTest, spawn_process
 
 CLIENT = Path(__file__).with_name("mdns_client.py")

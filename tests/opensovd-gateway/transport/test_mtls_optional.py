@@ -11,13 +11,12 @@ import ssl
 
 import httpx
 import pytest
-from fixtures import default_binary_args
+from helpers import default_binary_args
 
 
 @pytest.fixture(scope="module")
-def binary_args(request, tls_certs):
+def binary_args(tls_certs):
     return default_binary_args(
-        request.config,
         "--tls-cert",
         str(tls_certs["server_crt"]),
         "--tls-key",

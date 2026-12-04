@@ -3,7 +3,7 @@
 
 """Tests for the /version-info endpoint."""
 
-import jsonschema
+from helpers import validate_schema
 
 
 def test_version_info(client):
@@ -25,6 +25,4 @@ def test_version_info_with_schema(client):
     assert response.status_code == 200
     data = response.json()
     assert "sovd_info" in data
-    assert "schema" in data
-    # Validate that the response data conforms to the returned schema
-    jsonschema.validate(instance=data, schema=data["schema"], cls=jsonschema.Draft202012Validator)
+    validate_schema(data)

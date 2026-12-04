@@ -10,7 +10,7 @@ import sys
 import time
 
 import pytest
-from fixtures import LISTENING_PATTERN, default_binary_args
+from helpers import LISTENING_PATTERN, default_binary_args
 from opensovd_e2e import spawn_process
 
 pytestmark = pytest.mark.skipif(
@@ -28,7 +28,7 @@ SHUTDOWN_GRACE = 5.0
 def gateway(request, crate_binary):
     """Function-scoped gateway for signal testing (will be terminated)."""
     proc = spawn_process(
-        request.config, default_binary_args(request.config), LISTENING_PATTERN, crate=crate_binary
+        request.config, default_binary_args(), LISTENING_PATTERN, crate=crate_binary
     )
     yield proc
     proc.close()
@@ -101,7 +101,7 @@ def test_second_signal_ends_shutdown(gateway, sig, name):
 def test_blocked_file_read_does_not_delay_exit(request, crate_binary, tmp_path):
     """Test that a file read that never returns does not keep the gateway alive."""
     os.mkfifo(tmp_path / "pipe")
-    args = default_binary_args(request.config, "--serve-dir", f"/ui:{tmp_path}")
+    args = default_binary_args("--serve-dir", f"/ui:{tmp_path}")
     with (
         spawn_process(request.config, args, LISTENING_PATTERN, crate=crate_binary) as gateway,
         connect(gateway, b"GET /ui/pipe HTTP/1.1\r\nHost: localhost\r\n\r\n"),

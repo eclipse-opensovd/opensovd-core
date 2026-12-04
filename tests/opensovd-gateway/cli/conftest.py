@@ -1,51 +1,39 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Contributors to the Eclipse Foundation
 # SPDX-License-Identifier: Apache-2.0
 
-"""Shared fixtures for CLI integration tests."""
+"""Shared fixtures for the command-line tests."""
 
-import shutil
 import subprocess
-from pathlib import Path
 
 import pytest
-
-_MKCERTS = Path(__file__).parents[3] / "scripts" / "mkcerts.sh"
-
-
-def _mkcerts(tmp_path_factory, name):
-    tmp = tmp_path_factory.mktemp(name)
-    bash = shutil.which("bash")
-    if bash is None:
-        pytest.fail("bash not found on PATH -- required to run scripts/mkcerts.sh")
-    cmd = [bash, _MKCERTS.as_posix(), tmp.as_posix()]
-    result = subprocess.run(
-        cmd,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
-    if result.returncode != 0:
-        pytest.fail(
-            f"mkcerts.sh failed (exit {result.returncode}): {' '.join(cmd)}\n"
-            f"{result.stdout}\n{result.stderr}"
-        )
-    return {
-        "ca_crt": tmp / "ca.crt",
-        "server_crt": tmp / "server.crt",
-        "server_key": tmp / "server.key",
-        "client_crt": tmp / "client.crt",
-        "client_key": tmp / "client.key",
-    }
+from opensovd_e2e import ProcessUnderTest, spawn_process
 
 
-@pytest.fixture(scope="session")
-def tls_certs(tmp_path_factory):
-    """Generate CA, server, and client certs once per session via scripts/mkcerts.sh."""
-    return _mkcerts(tmp_path_factory, "tls_certs")
+class GatewayRun:
+    """Runs the gateway until it exits.
+
+    The last process stays in `process`, where the failure report finds its output.
+    """
+
+    def __init__(self, config: pytest.Config, crate: str) -> None:
+        self.config = config
+        self.crate = crate
+        self.process: ProcessUnderTest | None = None
+
+    def __call__(self, *args: str) -> tuple[int, str]:
+        proc = spawn_process(self.config, list(args), None, crate=self.crate)
+        self.process = proc
+        assert proc.process is not None
+        try:
+            code = proc.process.wait(timeout=10.0)
+        except subprocess.TimeoutExpired:
+            pytest.fail("gateway did not exit", pytrace=False)
+        finally:
+            proc.close()
+        return code, proc.stdout
 
 
-@pytest.fixture(scope="session")
-def untrusted_tls_certs(tmp_path_factory):
-    """A second, unrelated PKI whose certs the gateway must not trust."""
-    return _mkcerts(tmp_path_factory, "untrusted_tls_certs")
+@pytest.fixture
+def run_gateway(request, crate_binary) -> GatewayRun:
+    """Run the gateway until it exits; returns its exit code and output."""
+    return GatewayRun(request.config, crate_binary)
