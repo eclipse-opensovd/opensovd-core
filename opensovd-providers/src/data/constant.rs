@@ -32,19 +32,15 @@ pub struct Constant {
 }
 
 impl Constant {
-    /// Create a constant that wraps a scalar in the SOVD `{"value": ...}` envelope.
-    ///
-    /// The value is wrapped in [`Value<T>`](super::Value), serialized to JSON,
-    /// and the schema is captured from the wrapped type.
+    /// Create a constant from a value and the schema of its type.
     ///
     /// # Errors
     ///
     /// Returns [`ConstantError`] if the value cannot be serialized to JSON.
     pub fn new<T: Serialize + schemars::JsonSchema>(value: T) -> Result<Self, ConstantError> {
-        let wrapped = super::Value::new(value);
         Ok(Self {
-            value: serde_json::to_value(&wrapped).map_err(|e| ConstantError(e.to_string()))?,
-            stored_schema: super::value_schema::<super::Value<T>>(),
+            value: serde_json::to_value(&value).map_err(|e| ConstantError(e.to_string()))?,
+            stored_schema: super::value_schema::<T>(),
         })
     }
 }

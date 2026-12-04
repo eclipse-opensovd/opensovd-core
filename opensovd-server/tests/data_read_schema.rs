@@ -31,7 +31,7 @@ impl DataProvider for FixedProvider {
 
     async fn data_read(&self, _data_id: &str, _include_schema: bool) -> Result<Data, DataError> {
         Ok(Data {
-            data: json!({ "value": 1 }),
+            data: json!(1),
             schema: self.schema.clone(),
         })
     }
@@ -95,6 +95,19 @@ async fn read_climate(data_id: &str) -> Value {
             })
             .unwrap(),
         )
+        .read_data(
+            "setpoint",
+            "Setpoint",
+            &category,
+            Constant::new(21.5).unwrap(),
+        )
+        .read_data("label", "Label", &category, Constant::new("").unwrap())
+        .read_data(
+            "filter",
+            "Filter",
+            &category,
+            Constant::new(None::<u8>).unwrap(),
+        )
         .build()
         .unwrap();
     let topology = Topology::new();
@@ -139,5 +152,26 @@ async fn read_without_include_schema_has_no_schema() {
 #[tokio::test]
 async fn struct_value_matches_its_schema() {
     let body = read_climate("fan").await;
-    assert_schema_holds(&body, |data| data["value"]["mode"] = json!("Turbo"));
+    assert_schema_holds(&body, |data| data["mode"] = json!("Turbo"));
+}
+
+#[tokio::test]
+async fn number_value_matches_its_schema() {
+    let body = read_climate("setpoint").await;
+    assert_eq!(body.get("data"), Some(&json!(21.5)));
+    assert_schema_holds(&body, |data| *data = json!("warm"));
+}
+
+#[tokio::test]
+async fn empty_string_value_matches_its_schema() {
+    let body = read_climate("label").await;
+    assert_eq!(body.get("data"), Some(&json!("")));
+    assert_schema_holds(&body, |data| *data = json!(0));
+}
+
+#[tokio::test]
+async fn null_value_matches_its_schema() {
+    let body = read_climate("filter").await;
+    assert_eq!(body.get("data"), Some(&Value::Null));
+    assert_schema_holds(&body, |data| *data = json!("clogged"));
 }

@@ -396,7 +396,7 @@ mod tests {
             .unwrap();
 
         let result = provider.data_read("sw.version", false).await.unwrap();
-        assert_eq!(result.data, json!({"value": "1.0.0"}));
+        assert_eq!(result.data, json!("1.0.0"));
         assert!(result.schema.is_none());
     }
 
@@ -413,7 +413,7 @@ mod tests {
             .unwrap();
 
         let result = provider.data_read("sw.version", true).await.unwrap();
-        assert_eq!(result.data, json!({"value": "1.0.0"}));
+        assert_eq!(result.data, json!("1.0.0"));
         assert!(result.schema.is_some());
     }
 
@@ -544,9 +544,7 @@ mod tests {
             .build()
             .unwrap();
 
-        let result = provider
-            .data_write("sw.version", json!({"value": "2.0.0"}))
-            .await;
+        let result = provider.data_write("sw.version", json!("2.0.0")).await;
         assert!(matches!(result, Err(DataError::ReadOnly)));
     }
 
