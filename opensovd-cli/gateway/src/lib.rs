@@ -339,9 +339,11 @@ impl Mdns {
             None => None,
         };
         let discovery = self.discovery.map(|config| {
-            let own = announcer.as_ref().map(|announcer| -> discovery::OwnName {
-                std::sync::Arc::new(announcer.fullname_source())
-            });
+            let own = announcer
+                .as_ref()
+                .map(|announcer| -> discovery::OwnEndpoint {
+                    std::sync::Arc::new(announcer.endpoint_source())
+                });
             discovery::Discovery::start(config.browser, config.federation, own, config.timeouts)
         });
         Ok(MdnsRunning {

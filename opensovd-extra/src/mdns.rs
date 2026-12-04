@@ -255,6 +255,7 @@ impl Announcement {
             fullname: current_fullname,
             host: current,
             stopping,
+            announcement: self,
         })
     }
 
@@ -336,6 +337,21 @@ impl Announcement {
             IpAddr::V4(_) => ip.is_ipv4(),
             IpAddr::V6(_) => !self.ipv6_only || ip.is_ipv6(),
         }
+    }
+
+    fn accepts_endpoint(
+        &self,
+        endpoint: SocketAddr,
+        is_local: impl FnOnce(IpAddr) -> bool,
+    ) -> bool {
+        let ip = endpoint.ip().to_canonical();
+        let bound = self.addr.ip();
+        endpoint.port() == self.addr.port()
+            && if bound.is_unspecified() {
+                self.family_matches(ip) && is_local(ip)
+            } else {
+                ip == bound
+            }
     }
 
     fn check_access_url(&self, host: &str) -> Result<(), MdnsError> {
@@ -642,9 +658,27 @@ pub struct MdnsAnnouncer {
     fullname: Arc<Mutex<String>>,
     host: Arc<Mutex<String>>,
     stopping: Arc<AtomicBool>,
+    announcement: Announcement,
 }
 
 impl MdnsAnnouncer {
+    /// A function that checks whether an endpoint reaches the announced listener.
+    ///
+    /// Wildcard listeners follow local address changes. A different server using
+    /// the same service name is not excluded unless its endpoint is local too.
+    pub fn endpoint_source(&self) -> impl Fn(SocketAddr) -> bool + Send + Sync + 'static {
+        let announcement = self.announcement.clone();
+        move |endpoint| {
+            announcement.accepts_endpoint(endpoint, |ip| {
+                if_addrs::get_if_addrs().is_ok_and(|interfaces| {
+                    interfaces
+                        .iter()
+                        .any(|interface| interface.ip().to_canonical() == ip)
+                })
+            })
+        }
+    }
+
     /// Sends goodbye packets and stops the responder.
     ///
     /// If the returned future is dropped early, the announcement is withdrawn
@@ -953,6 +987,30 @@ mod tests {
 
     fn wildcard() -> SocketAddr {
         SocketAddr::from((Ipv4Addr::UNSPECIFIED, 7690))
+    }
+
+    #[test]
+    fn own_endpoints_follow_listener_address_family_and_port() {
+        let local = |ip: IpAddr| {
+            ["192.0.2.10", "192.0.2.11", "2001:db8::1"]
+                .iter()
+                .any(|candidate| ip == candidate.parse::<IpAddr>().unwrap())
+        };
+        let v4 = Announcement::new(wildcard());
+        for endpoint in ["192.0.2.10:7690", "192.0.2.11:7690"] {
+            assert!(v4.accepts_endpoint(endpoint.parse().unwrap(), local));
+        }
+        for endpoint in ["192.0.2.20:7690", "192.0.2.10:7691", "[2001:db8::1]:7690"] {
+            assert!(!v4.accepts_endpoint(endpoint.parse().unwrap(), local));
+        }
+        let v6 = Announcement::new("[::]:7690".parse().unwrap()).ipv6_only(true);
+        assert!(v6.accepts_endpoint("[2001:db8::1]:7690".parse().unwrap(), local));
+        assert!(!v6.accepts_endpoint("192.0.2.10:7690".parse().unwrap(), local));
+        let dual = Announcement::new("[::]:7690".parse().unwrap());
+        assert!(dual.accepts_endpoint("192.0.2.10:7690".parse().unwrap(), local));
+        let specific = Announcement::new("192.0.2.10:7690".parse().unwrap());
+        assert!(specific.accepts_endpoint("192.0.2.10:7690".parse().unwrap(), |_| false));
+        assert!(!specific.accepts_endpoint("192.0.2.11:7690".parse().unwrap(), local));
     }
 
     #[test]
