@@ -56,6 +56,7 @@ use std::time::Duration;
 use axum::response::IntoResponse;
 use bytes::Bytes;
 use futures::future::{BoxFuture, join_all};
+use futures::stream::{self, StreamExt};
 use http::header::{
     self, AUTHORIZATION, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, HeaderName,
     IF_MATCH, IF_MODIFIED_SINCE, IF_NONE_MATCH, IF_RANGE, IF_UNMODIFIED_SINCE, RANGE,
@@ -264,6 +265,7 @@ impl ForwardRoute {
 #[derive(Clone)]
 pub struct Upstream {
     service: Service,
+    identity: Arc<()>,
     routes: Arc<[ForwardRoute]>,
     /// How long this upstream gets to answer a discovery request.
     discovery_timeout: Duration,
@@ -292,6 +294,7 @@ impl Upstream {
         let svc = svc.map_response(|response: http::Response<ResBody>| response.map(Body::new));
         Self {
             service: BoxCloneSyncService::new(svc),
+            identity: Arc::new(()),
             routes: ForwardRoute::ALL.into(),
             discovery_timeout: DISCOVERY_TIMEOUT,
             discovered: None,
@@ -543,7 +546,15 @@ impl Federation {
         match contested {
             Some(route) => Err(SharedForwardRoute(route)),
             None => Ok(Self {
-                upstreams: RwLock::new(upstreams.into()),
+                upstreams: RwLock::new(
+                    upstreams
+                        .into_iter()
+                        .map(|mut upstream| {
+                            upstream.identity = Arc::new(());
+                            upstream
+                        })
+                        .collect(),
+                ),
                 topology,
                 owners: RwLock::default(),
                 generation: AtomicU64::new(0),
@@ -578,6 +589,7 @@ impl Federation {
     /// token only as [`Self::forward_authorization_to_discovered`] allows.
     pub fn add_discovered(&self, name: &str, upstream: Upstream) {
         let upstream = Upstream {
+            identity: Arc::new(()),
             routes: [ForwardRoute::Entities].into(),
             discovered: Some(name.into()),
             forwards_authorization: self.forward_authorization,
@@ -919,11 +931,49 @@ impl Federation {
                 topology.apps().map(|app| app.id().to_owned()).collect()
             }
         };
+        let owners: Option<HashMap<String, Option<Upstream>>> = if entities
+            .iter()
+            .any(|(upstream, _)| upstream.discovered.is_some())
+        {
+            Some(
+                stream::iter(
+                    entities
+                        .iter()
+                        .filter(|(upstream, _)| upstream.discovered.is_some())
+                        .map(|(_, entity)| entity.id.clone())
+                        .collect::<BTreeSet<_>>(),
+                )
+                .map(|id| async move {
+                    let encoded = encode_path_segment(&id);
+                    let owner = match self.find_owner(parts, collection, &encoded).await {
+                        Destination::Upstream(owner) | Destination::Owner(owner, _) => Some(owner),
+                        Destination::Routes | Destination::Answer(_) | Destination::Locks => None,
+                    };
+                    (id, owner)
+                })
+                .buffer_unordered(16)
+                .collect()
+                .await,
+            )
+        } else {
+            None
+        };
         let tags = tags(&api_uri(&parts.extensions));
         let base = server_uri(&parts.extensions);
         with_json(answer, |list: &mut Entities| {
             held.extend(list.items.iter().map(|item| item.id.clone()));
-            for mut entity in entities {
+            for (upstream, mut entity) in entities {
+                if owners
+                    .as_ref()
+                    .and_then(|owners| owners.get(&entity.id))
+                    .is_some_and(|owner| {
+                        !owner
+                            .as_ref()
+                            .is_some_and(|owner| Arc::ptr_eq(&owner.identity, &upstream.identity))
+                    })
+                {
+                    continue;
+                }
                 let first = held.insert(entity.id.clone());
                 let matches = tags.is_empty()
                     || entity
@@ -962,20 +1012,27 @@ impl Federation {
 
     /// The entities the upstreams add to the list request of `parts`, in their
     /// order, which decides between equal ids.
-    async fn upstream_entities(&self, parts: &Parts) -> Vec<EntityReference> {
+    async fn upstream_entities(&self, parts: &Parts) -> Vec<(Upstream, EntityReference)> {
         let all = self.all_upstreams();
         let upstreams = Self::entity_upstreams(&all, parts);
         let lists = upstreams
             .iter()
             .map(|upstream| upstream.discovery::<Collection<Value>>(parts));
-        join_all(lists)
-            .await
+        let answers = join_all(lists).await;
+        upstreams
             .into_iter()
-            .flatten()
-            .flat_map(|list| list.items)
-            // Not all items are entities: the `sovd2uds` resource list in the
-            // `/apps` of a CDA has no id.
-            .filter_map(|item| serde_json::from_value(item).ok())
+            .zip(answers)
+            .flat_map(|(upstream, list)| {
+                list.into_iter().flat_map(move |list| {
+                    // Not all items are entities: the `sovd2uds` resource list in the
+                    // `/apps` of a CDA has no id.
+                    list.items.into_iter().filter_map(move |item| {
+                        serde_json::from_value(item)
+                            .ok()
+                            .map(|entity| (upstream.clone(), entity))
+                    })
+                })
+            })
             .collect()
     }
 

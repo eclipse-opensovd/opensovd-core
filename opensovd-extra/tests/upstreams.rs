@@ -36,6 +36,7 @@ struct Backend {
     ids: Arc<Mutex<Vec<String>>>,
     tags: Arc<Mutex<HashMap<String, String>>>,
     status: Arc<Mutex<Option<u16>>>,
+    entity_status: Arc<Mutex<Option<u16>>>,
     seen: Arc<Mutex<Vec<String>>>,
     /// The paths of the requests with the [`DISCOVERED_HOP`] header.
     hops: Arc<Mutex<Vec<String>>>,
@@ -98,6 +99,11 @@ impl Backend {
 
     fn answer(&self, path: &str, query: &str) -> (u16, String) {
         if let Some(status) = *self.status.lock().unwrap() {
+            return (status, "{}".to_owned());
+        }
+        if path.starts_with("/components/")
+            && let Some(status) = *self.entity_status.lock().unwrap()
+        {
             return (status, "{}".to_owned());
         }
         let ids = self.ids.lock().unwrap();
@@ -1144,6 +1150,7 @@ async fn authorized_requests(forward: bool) -> (Vec<String>, Vec<String>) {
             "GET /components/hovr4000",
             "GET /components/hovr4000",
             "GET /components/hovr4000",
+            "GET /components/hovr4000",
             "PUT /components/hovr4000/data/x",
         ]
     );
@@ -1174,6 +1181,7 @@ async fn a_discovered_upstream_gets_the_token_if_the_federation_allows_it() {
             "GET /components/hovr4000",
             "GET /components/hovr4000",
             "GET /components/hovr4000",
+            "GET /components/hovr4000",
             "PUT /components/hovr4000/data/x",
         ]
     );
@@ -1201,6 +1209,43 @@ async fn a_discovered_upstream_that_refuses_or_fails_claims_no_entity(#[case] st
     );
     let (status, _) = send(&server, Method::GET, "/components/unknown", b"").await;
     assert_eq!(status, 404);
+}
+
+#[rstest]
+#[case(403)]
+#[case(503)]
+#[timeout(std::time::Duration::from_secs(10))]
+#[tokio::test]
+async fn entity_lists_use_the_successful_discovered_owner(#[case] status: u16) {
+    let configured = Backend::new("configured", &[]);
+    let refusing = Backend::new("refusing", &["shared"]);
+    refusing.tag("shared", "private");
+    *refusing.entity_status.lock().unwrap() = Some(status);
+    let found = Backend::new("found", &["shared"]);
+    found.tag("shared", "public");
+    let (server, federation) = start_federation(vec![configured.upstream()]).await;
+    federation.add_discovered("refusing", refusing.upstream());
+    federation.add_discovered("found", found.upstream());
+
+    assert_eq!(
+        get(&server, "/components/shared").await,
+        (200, "found".to_owned())
+    );
+    for path in ["/components", "/components?tags=public"] {
+        let (_, json) = send(&server, Method::GET, path, b"").await;
+        let shared: Vec<_> = entities(json)
+            .into_iter()
+            .filter(|item| item.id == "shared")
+            .collect();
+        assert_eq!(shared.len(), 1);
+        assert_eq!(shared.first().unwrap().name, "found");
+        assert_eq!(
+            shared.first().unwrap().tags.as_deref(),
+            Some(["public".to_owned()].as_slice())
+        );
+    }
+    let (_, json) = send(&server, Method::GET, "/components?tags=private", b"").await;
+    assert!(entities(json).iter().all(|item| item.id != "shared"));
 }
 
 #[rstest]
