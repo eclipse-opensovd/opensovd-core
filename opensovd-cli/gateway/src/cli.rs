@@ -56,7 +56,7 @@ Examples:
         #[cfg(feature = "mdns")]
         "
   # Announce via mDNS on the diagnostic port
-  opensovd-gateway --url http://0.0.0.0:7690/sovd --mdns ABC123456789 --mdns-interface eth1
+  opensovd-gateway --url http://0.0.0.0:7690/sovd --mdns-id ABC123456789 --mdns-interface eth1
 ",
     ]
     .concat()

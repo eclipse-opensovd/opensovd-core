@@ -35,7 +35,7 @@ def added(name: str):
 
 def test_is_discovered(start_gateway, mdns):
     browser = mdns.browse()
-    gateway = start_gateway(*URL, "--mdns", ID)
+    gateway = start_gateway(*URL, "--mdns-id", ID)
     port = port_of(gateway)
 
     service = browser.event(added(FULLNAME))
@@ -49,7 +49,7 @@ def test_is_discovered(start_gateway, mdns):
 
 
 def test_is_reachable_through_the_accessurl(start_gateway, mdns):
-    gateway = start_gateway(*URL, "--mdns", ID)
+    gateway = start_gateway(*URL, "--mdns-id", ID)
     gateway.wait_for(announced("sovd0", "192.0.2.1"), 10.0)
 
     fetched = mdns.fetch(INSTANCE, "/version-info")
@@ -58,7 +58,7 @@ def test_is_reachable_through_the_accessurl(start_gateway, mdns):
 
 
 def test_logs_the_lifecycle(start_gateway):
-    gateway = start_gateway(*URL, "--mdns", ID)
+    gateway = start_gateway(*URL, "--mdns-id", ID)
     port = port_of(gateway)
 
     registering = line_with(gateway, "Registering")
@@ -81,7 +81,7 @@ def test_logs_the_lifecycle(start_gateway):
 
 def test_withdraws_on_shutdown(start_gateway, mdns):
     browser = mdns.browse()
-    gateway = start_gateway(*URL, "--mdns", ID)
+    gateway = start_gateway(*URL, "--mdns-id", ID)
     browser.event(added(FULLNAME))
 
     gateway.process.send_signal(signal.SIGTERM)
@@ -92,7 +92,7 @@ def test_withdraws_on_shutdown(start_gateway, mdns):
 def test_renames_a_taken_instance(start_gateway, mdns):
     browser = mdns.browse()
     mdns.register(INSTANCE, "other", "192.0.2.9")
-    gateway = start_gateway(*URL, "--mdns", ID)
+    gateway = start_gateway(*URL, "--mdns-id", ID)
 
     renamed = f"{INSTANCE} (2)"
     gateway.wait_for(
@@ -109,11 +109,11 @@ def test_renames_a_taken_instance(start_gateway, mdns):
 def test_renames_a_taken_host(start_gateway, mdns, netns, host):
     netns.ip("addr", "add", "192.0.2.2/24", "dev", "sovd0")
     browser = mdns.browse()
-    owner = start_gateway(*URL, "--mdns", "OWNER", "--mdns-host", host)
+    owner = start_gateway(*URL, "--mdns-id", "OWNER", "--mdns-host", host)
     owner.wait_for(f'Announced instance="{host}" host={host}.local ', 10.0)
 
     second = start_gateway(
-        "--url", "http://192.0.2.2:0/sovd", "--mdns", "SECOND", "--mdns-host", host
+        "--url", "http://192.0.2.2:0/sovd", "--mdns-id", "SECOND", "--mdns-host", host
     )
     second.wait_for(
         f"Host renamed after conflict from={host}.local to={host}-2.local interface=sovd0", 10.0
@@ -129,7 +129,7 @@ def test_renames_a_taken_host(start_gateway, mdns, netns, host):
 
 def test_follows_interfaces(start_gateway, mdns, netns):
     browser = mdns.browse()
-    gateway = start_gateway(*URL, "--mdns", ID)
+    gateway = start_gateway(*URL, "--mdns-id", ID)
     gateway.wait_for(announced("sovd0", "192.0.2.1"), 10.0)
 
     netns.add_interface("sovd1", "198.51.100.1/24")
@@ -145,14 +145,14 @@ def test_follows_interfaces(start_gateway, mdns, netns):
 
 def test_warns_without_a_usable_interface(start_gateway, netns):
     netns.ip("link", "del", "sovd0")
-    gateway = start_gateway(*URL, "--mdns", ID)
+    gateway = start_gateway(*URL, "--mdns-id", ID)
     gateway.wait_for("Not announced yet after=5s", 10.0)
 
 
 def test_announces_only_the_bound_address(start_gateway, mdns, netns):
     netns.ip("addr", "add", "192.0.2.2/24", "dev", "sovd0")
     browser = mdns.browse()
-    gateway = start_gateway("--url", "http://192.0.2.2:0/sovd", "--mdns", ID)
+    gateway = start_gateway("--url", "http://192.0.2.2:0/sovd", "--mdns-id", ID)
 
     assert "interfaces=sovd0 " in line_with(gateway, "Registering")
     gateway.wait_for(announced("sovd0", "192.0.2.2"), 10.0)
@@ -161,7 +161,7 @@ def test_announces_only_the_bound_address(start_gateway, mdns, netns):
 
 def test_announces_only_on_listed_interfaces(start_gateway, netns):
     netns.add_interface("sovd1", "198.51.100.1/24")
-    gateway = start_gateway(*URL, "--mdns", ID, "--mdns-interface", "sovd1")
+    gateway = start_gateway(*URL, "--mdns-id", ID, "--mdns-interface", "sovd1")
 
     assert "interfaces=sovd1 " in line_with(gateway, "Registering")
     gateway.wait_for(announced("sovd1", "198.51.100.1"), 10.0)
@@ -170,19 +170,19 @@ def test_announces_only_on_listed_interfaces(start_gateway, netns):
 
 
 def test_warns_about_unknown_interface(start_gateway):
-    gateway = start_gateway(*URL, "--mdns", ID, "--mdns-interface", "sovd0, no-such-intf")
+    gateway = start_gateway(*URL, "--mdns-id", ID, "--mdns-interface", "sovd0, no-such-intf")
     assert "Interface has no usable address yet interface=no-such-intf" in gateway.stdout
 
 
 def test_host_is_derived_from_identification(start_gateway, mdns):
     browser = mdns.browse()
-    gateway = start_gateway(*URL, "--mdns", "VIN_0001")
+    gateway = start_gateway(*URL, "--mdns-id", "VIN_0001")
 
     assert "host=VIN-0001.local " in line_with(gateway, "Registering")
     assert browser.event(added(f"vin-0001.{SERVICE}"))["server"] == "VIN-0001.local."
 
 
 def test_env_identification_enables_mdns(start_gateway, monkeypatch):
-    monkeypatch.setenv("SOVD_MDNS", ID)
+    monkeypatch.setenv("SOVD_MDNS_ID", ID)
     gateway = start_gateway(*URL)
     assert f'identification="{ID}"' in line_with(gateway, "Registering")
