@@ -170,6 +170,8 @@ struct State {
     /// What is known of each server added, so that an announcement repeated
     /// as it is does not ask for its `/version-info` again.
     known: HashMap<String, DiscoveredServer>,
+    /// Permanently unusable snapshots, until they change or are removed.
+    rejected: HashMap<String, DiscoveredServer>,
     /// The probes under way or to be made again, by server. A server that is
     /// removed or announced again leaves no stale probe that could add it.
     pending: HashMap<String, Pending>,
@@ -227,6 +229,7 @@ impl State {
             probe,
             pace,
             known: HashMap::new(),
+            rejected: HashMap::new(),
             pending: HashMap::new(),
             skipped: HashMap::new(),
             own_name,
@@ -277,6 +280,10 @@ impl State {
                 if self.known.get(&server.fullname) == Some(&server) {
                     return;
                 }
+                if self.rejected.get(&server.fullname) == Some(&server) {
+                    return;
+                }
+                self.rejected.remove(&server.fullname);
                 self.probe(server, Duration::ZERO);
             }
             BrowseEvent::Removed(fullname) => {
@@ -334,6 +341,7 @@ impl State {
             old.handle.abort();
         }
         self.known.remove(fullname);
+        self.rejected.remove(fullname);
         if self.federation.remove_discovered(fullname) {
             tracing::info!(target: TARGET, server = %fullname, "Upstream left");
         }
@@ -371,6 +379,7 @@ impl State {
                     "Upstream found but not used"
                 );
                 self.known.remove(&name);
+                self.rejected.insert(name.clone(), server);
                 if self.federation.remove_discovered(&name) {
                     tracing::info!(target: TARGET, server = %name, "Upstream left");
                 }
@@ -815,10 +824,27 @@ mod tests {
         tokio::time::sleep(ms(200)).await;
         assert_eq!(harness.calls().len(), 1);
 
+        harness.send(BrowseEvent::Resolved(server(SERVER, 0)));
+        tokio::time::sleep(ms(50)).await;
+        assert_eq!(harness.calls().len(), 1);
+
         harness.send(BrowseEvent::Resolved(server(SERVER, 1)));
 
         assert!(harness.takes(SERVER).await);
         assert_eq!(harness.calls(), [server(SERVER, 0), server(SERVER, 1)]);
+    }
+
+    #[tokio::test]
+    async fn removing_an_unusable_announcement_allows_it_to_be_probed_again() {
+        let harness = Harness::start(|_, _| (Duration::ZERO, true));
+        harness.send(BrowseEvent::Resolved(server(SERVER, 0)));
+        assert!(eventually(|| !harness.calls().is_empty()).await);
+        tokio::time::sleep(ms(50)).await;
+
+        harness.send(BrowseEvent::Removed(SERVER.to_owned()));
+        harness.send(BrowseEvent::Resolved(server(SERVER, 0)));
+
+        assert!(eventually(|| harness.calls().len() == 2).await);
     }
 
     #[test]
