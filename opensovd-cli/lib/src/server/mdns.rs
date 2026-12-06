@@ -10,7 +10,7 @@ use opensovd_server::Listener;
 
 const HEADING: &str = "mDNS Options";
 
-/// The `--mdns*` options.
+/// The `--mdns-*` options.
 pub struct MdnsArgs(Options);
 
 #[derive(Args)]
@@ -18,11 +18,11 @@ pub struct MdnsArgs(Options);
 struct Options {
     /// Announce via mDNS with this vehicle identification, e.g. the VIN.
     #[arg(
-        id = "mdns",
+        id = "mdns_id",
         help_heading = HEADING,
-        long = "mdns",
+        long = "mdns-id",
         value_name = "ID",
-        env = "SOVD_MDNS"
+        env = "SOVD_MDNS_ID"
     )]
     identification: Option<String>,
 
@@ -86,7 +86,7 @@ impl Options {
     }
 
     /// Checks the rules clap cannot express: an empty value given on the
-    /// command line is an error, while an empty `SOVD_MDNS` disables mDNS.
+    /// command line is an error, while an empty `SOVD_MDNS_ID` disables mDNS.
     fn check(&self, matches: &ArgMatches) -> Result<(), clap::Error> {
         let error = |kind, message: String| Err(clap::Error::raw(kind, message));
         let invalid = |arg: &str, value: &str, reason: &str| {
@@ -95,15 +95,15 @@ impl Options {
                 format!("invalid value '{value}' for '{arg}': {reason}"),
             )
         };
-        if matches.value_source("mdns") == Some(ValueSource::CommandLine)
+        if matches.value_source("mdns_id") == Some(ValueSource::CommandLine)
             && self.identification().is_none()
         {
-            return invalid("--mdns <ID>", "", "identification must not be empty");
+            return invalid("--mdns-id <ID>", "", "identification must not be empty");
         }
         if self.identification().is_none() {
             for (id, message) in [
-                ("mdns_host", "--mdns-host requires --mdns"),
-                ("mdns_interface", "--mdns-interface requires --mdns"),
+                ("mdns_host", "--mdns-host requires --mdns-id"),
+                ("mdns_interface", "--mdns-interface requires --mdns-id"),
             ] {
                 if matches.value_source(id) == Some(ValueSource::CommandLine) {
                     return error(ErrorKind::MissingRequiredArgument, message.to_owned());
@@ -129,7 +129,7 @@ impl MdnsArgs {
         self.0.identification().is_some()
     }
 
-    /// The mDNS announcement of `listener`, or `None` without `--mdns`.
+    /// The mDNS announcement of `listener`, or `None` without `--mdns-id`.
     ///
     /// `url` gives the advertised path and `tls` whether the server
     /// terminates TLS itself.
@@ -150,7 +150,7 @@ impl MdnsArgs {
         let listener = match listener {
             Listener::Tcp(listener) => listener,
             #[cfg(unix)]
-            Listener::Unix(_) => anyhow::bail!("--mdns requires a TCP listener"),
+            Listener::Unix(_) => anyhow::bail!("--mdns-id requires a TCP listener"),
         };
         let addr = listener.local_addr()?;
         if addr.ip().to_canonical().is_loopback() {
@@ -160,13 +160,13 @@ impl MdnsArgs {
                 "bind --url"
             };
             anyhow::bail!(
-                "--mdns cannot announce the loopback address {}; {hint} to 0.0.0.0 or an interface address",
+                "--mdns-id cannot announce the loopback address {}; {hint} to 0.0.0.0 or an interface address",
                 addr.ip()
             );
         }
         anyhow::ensure!(
             tls || url.scheme_str() != Some("https"),
-            "--mdns with an https --url requires --tls-cert, since clients connect to the announced port directly"
+            "--mdns-id with an https --url requires --tls-cert, since clients connect to the announced port directly"
         );
         let v6_only = addr.is_ipv6() && socket2::SockRef::from(listener).only_v6()?;
 

@@ -32,7 +32,7 @@ use crate::TARGET;
 /// All server options, plus `--serve-dir`.
 ///
 /// Flatten it into a binary's [`clap::Parser`], or flatten only the groups
-/// the binary needs. Only `ServerArgs` rejects `--mdns` with `--unix-socket`
+/// the binary needs. Only `ServerArgs` rejects `--mdns-id` with `--unix-socket`
 /// while parsing.
 pub struct ServerArgs(Options);
 
@@ -94,7 +94,7 @@ impl Options {
         if self.mdns.enabled() && self.listen.unix_socket() {
             return Err(clap::Error::raw(
                 clap::error::ErrorKind::ArgumentConflict,
-                "--mdns cannot be used with --unix-socket",
+                "--mdns-id cannot be used with --unix-socket",
             ));
         }
         Ok(())
@@ -259,7 +259,7 @@ mod tests {
     #[test]
     fn rejects_mdns_with_unix_socket() {
         assert_eq!(
-            parse::<Cli>(&["--mdns", "VIN", "--unix-socket", "gw.sock"]).err(),
+            parse::<Cli>(&["--mdns-id", "VIN", "--unix-socket", "gw.sock"]).err(),
             Some(ErrorKind::ArgumentConflict)
         );
     }
@@ -274,9 +274,9 @@ mod tests {
         }
 
         Cli::command().debug_assert();
-        assert!(parse::<Cli>(&["--mdns", "VIN"]).is_ok());
+        assert!(parse::<Cli>(&["--mdns-id", "VIN"]).is_ok());
         assert_eq!(
-            parse::<Cli>(&["--mdns", " "]).err(),
+            parse::<Cli>(&["--mdns-id", " "]).err(),
             Some(ErrorKind::ValueValidation)
         );
     }

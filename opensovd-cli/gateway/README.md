@@ -35,7 +35,7 @@ opensovd-gateway --unix-socket @opensovd
 opensovd-gateway --mock
 
 # Announce via mDNS on the diagnostic port
-opensovd-gateway --url http://0.0.0.0:7690/sovd --mdns ABC123456789 --mdns-interface eth1
+opensovd-gateway --url http://0.0.0.0:7690/sovd --mdns-id ABC123456789 --mdns-interface eth1
 ```
 
 Mock data comes from the shared `opensovd-mocks` crate used across examples and tests.
@@ -76,7 +76,7 @@ Announces the gateway as `_sovd._tcp` with the `identification` and `accessurl` 
 
 | Option             | Description                                                   |
 |--------------------|---------------------------------------------------------------|
-| `--mdns ID`        | Vehicle identification to announce, e.g. the VIN              |
+| `--mdns-id`        | Vehicle identification to announce, e.g. the VIN              |
 | `--mdns-host`      | Host label published as `HOST.local` (default: derived from the identification) |
 | `--mdns-interface` | Announce only on these interfaces (comma-separated)           |
 
