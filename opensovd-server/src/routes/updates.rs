@@ -20,11 +20,24 @@ use opensovd_models::updates::{
 
 use super::error::Result;
 use crate::routes::{
+    discovery::{encode_path, encode_path_segment},
     entity::Entity,
     error::Error,
     extract::{Json, Path, Query, TypedHeader},
 };
 use crate::schema::JsonSchema;
+
+fn update_uri(parts: &Parts, entity: &Entity, id: &str) -> String {
+    let mut uri = super::versioned_uri(parts);
+    let path = encode_path(entity.path());
+    if !path.is_empty() {
+        uri.push('/');
+        uri.push_str(&path);
+    }
+    uri.push_str("/updates/");
+    uri.push_str(&encode_path_segment(id));
+    uri
+}
 
 pub fn routes() -> Router<Topology> {
     Router::new()
@@ -111,17 +124,9 @@ async fn create_updates(
 
     let id = updates.push_from_request(update_request).await?;
 
-    let versioned_uri = super::versioned_uri(&parts);
     let mut headers = HeaderMap::new();
-    let location = HeaderValue::from_str(&format!(
-        "{versioned_uri}{}/updates/{}",
-        entity
-            .path()
-            .segments()
-            .fold(String::new(), |acc, (c, id)| acc + "/" + c + "/" + id),
-        super::discovery::encode_path_segment(&id)
-    ))
-    .map_err(|e| UpdateError::ResponseFailed(e.to_string()))?;
+    let location = HeaderValue::from_str(&update_uri(&parts, &entity, &id))
+        .map_err(|e| UpdateError::ResponseFailed(e.to_string()))?;
     headers.insert("Location", location);
 
     Ok((StatusCode::CREATED, headers, Json(UpdatePackageId { id })))
@@ -238,15 +243,10 @@ async fn update_package_automated(
 
     updates.automated(&update_package_id).await?;
 
-    let versioned_uri = super::versioned_uri(&parts);
-
     let mut headers = HeaderMap::new();
     let location = HeaderValue::from_str(&format!(
-        "{versioned_uri}{}/updates/{update_package_id}/status",
-        entity
-            .path()
-            .segments()
-            .fold(String::new(), |acc, (c, id)| acc + "/" + c + "/" + id)
+        "{}/status",
+        update_uri(&parts, &entity, &update_package_id)
     ))
     .map_err(|e| UpdateError::ResponseFailed(e.to_string()))?;
     headers.insert("Location", location);
@@ -265,15 +265,10 @@ async fn update_package_execute(
 
     updates.execute(&update_package_id).await?;
 
-    let versioned_uri = super::versioned_uri(&parts);
-
     let mut headers = HeaderMap::new();
     let location = HeaderValue::from_str(&format!(
-        "{versioned_uri}{}/updates/{update_package_id}/status",
-        entity
-            .path()
-            .segments()
-            .fold(String::new(), |acc, (c, id)| acc + "/" + c + "/" + id)
+        "{}/status",
+        update_uri(&parts, &entity, &update_package_id)
     ))
     .map_err(|e| UpdateError::ResponseFailed(e.to_string()))?;
     headers.insert("Location", location);
@@ -292,15 +287,10 @@ async fn update_package_prepare(
 
     updates.prepare(&update_package_id).await?;
 
-    let versioned_uri = super::versioned_uri(&parts);
-
     let mut headers = HeaderMap::new();
     let location = HeaderValue::from_str(&format!(
-        "{versioned_uri}{}/updates/{update_package_id}/status",
-        entity
-            .path()
-            .segments()
-            .fold(String::new(), |acc, (c, id)| acc + "/" + c + "/" + id)
+        "{}/status",
+        update_uri(&parts, &entity, &update_package_id)
     ))
     .map_err(|e| UpdateError::ResponseFailed(e.to_string()))?;
     headers.insert("Location", location);

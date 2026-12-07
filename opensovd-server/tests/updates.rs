@@ -6,7 +6,9 @@ use std::time::Duration;
 use http::{Request, Response, StatusCode};
 use http_body_util::{BodyExt, Empty, Full};
 use hyper::body::Incoming;
-use opensovd_mocks::create_mock_topology;
+use opensovd_core::App;
+use opensovd_mocks::{MockFeedback, MockUpdate, MockUpdateProvider, create_mock_topology};
+use opensovd_models::updates::UpdateStatus;
 use serde_json::json;
 use tokio::time::sleep;
 
@@ -149,6 +151,64 @@ async fn update_lifecycle(#[case] entity_path: &str) {
         json["items"].as_array().unwrap().as_slice(),
         [] as [&str; 0]
     );
+}
+
+#[rstest::rstest]
+#[case("", "prepare")]
+#[case("", "execute")]
+#[case("apps/ota%20manager/", "prepare")]
+#[case("apps/ota%20manager/", "execute")]
+#[case("apps/ota%20manager/", "automated")]
+#[tokio::test]
+async fn update_locations_encode_entity_and_package_ids(
+    #[case] entity_path: &str,
+    #[case] phase: &str,
+) {
+    let topology = create_mock_topology().await;
+    topology.write().await.add_app(
+        App::new("ota manager", "OTA Manager")
+            .with_update_provider::<MockUpdate, MockFeedback, UpdateStatus>(MockUpdateProvider {
+                failing: false,
+            }),
+    );
+    let server = common::TestServer::builder()
+        .topology(topology)
+        .build()
+        .await;
+    let updates_path = format!("/sovd/v1/{entity_path}updates");
+    let package_path = format!("{updates_path}/firmware%20a");
+
+    let response = request(
+        &server.url(&updates_path),
+        http::Method::POST,
+        Some(json!({
+            "id": "firmware a",
+            "update_name": "Firmware",
+            "size": 0,
+            "automated": true,
+            "targets": []
+        })),
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.status(), StatusCode::CREATED);
+    assert_eq!(
+        response.headers().get("location").unwrap(),
+        &server.url(&package_path)
+    );
+
+    let response = request(
+        &server.url(&format!("{package_path}/{phase}")),
+        http::Method::PUT,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let status_url = server.url(&format!("{package_path}/status"));
+    assert_eq!(response.headers().get("location").unwrap(), &status_url);
+    let status = request(&status_url, http::Method::GET, None).await.unwrap();
+    assert_eq!(status.status(), StatusCode::OK);
 }
 
 #[rstest::rstest]
