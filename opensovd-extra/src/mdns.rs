@@ -738,7 +738,7 @@ fn system_host() -> String {
         .unwrap_or_else(|| FALLBACK_HOST.to_owned())
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "nto"), not(target_os = "qnx")))]
 #[expect(clippy::unnecessary_wraps)]
 fn os_host_name() -> Option<String> {
     Some(
@@ -754,7 +754,8 @@ fn os_host_name() -> Option<String> {
     std::env::var("COMPUTERNAME").ok()
 }
 
-#[cfg(not(any(unix, windows)))]
+// On targets with no rustix support (QNX, windows, non UNIX)
+#[cfg(not(any(windows, all(unix, not(target_os = "nto"), not(target_os = "qnx")))))]
 fn os_host_name() -> Option<String> {
     None
 }

@@ -37,7 +37,7 @@ mdns-sd = { workspace = true, optional = true, features = ["async"] }
 if-addrs = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true, features = ["rt", "time"] }
 
-[target.'cfg(unix)'.dependencies]
+[target.'cfg(all(unix, not(any(target_os = "nto", target_os = "qnx"))))'.dependencies]
 rustix = { workspace = true, optional = true, features = ["std", "system"] }
 
 [dev-dependencies]
