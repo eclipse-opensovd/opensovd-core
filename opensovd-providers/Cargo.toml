@@ -13,15 +13,15 @@ keywords.workspace = true
 categories.workspace = true
 
 [features]
-journalctl = ["dep:chrono", "dep:futures", "dep:tokio"]
+journalctl = ["dep:jiff", "dep:futures", "dep:tokio"]
 
 [dependencies]
 opensovd-core = { workspace = true }
 opensovd-models = { workspace = true }
 async-trait = { workspace = true }
-chrono = { workspace = true, optional = true, features = ["std"] }
 futures = { workspace = true, optional = true, features = ["std", "async-await"] }
 indexmap = { workspace = true }
+jiff = { workspace = true, optional = true }
 schemars = { workspace = true, features = ["derive", "std"] }
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["std"] }

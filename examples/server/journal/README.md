@@ -38,3 +38,13 @@ decoded as UTF-8 with replacement characters for invalid bytes; journal
 entries without a `MESSAGE` field are omitted. To read logs from a *remote*
 ECU, deploy the server on that ECU or supply a separate provider/transport
 for its journal; renaming the local component does not connect to that ECU.
+
+Snapshots return up to 1,000 most recent matching entries (oldest first).
+To preserve `severity=info` semantics for entries without a journal priority,
+severity filtering is performed by the provider rather than `journalctl`.
+Snapshots stop after 16 MiB of journal output, and individual entries over
+64 KiB fail both snapshots and streams with an error; they are not silently
+truncated. Change the entry count with `with_max_entries`, but the byte limits
+remain in effect. Streaming starts with up to that many recent matching entries, then follows
+new entries from the snapshot's journal cursor. If the journal is empty, it
+follows from the time the snapshot began.
