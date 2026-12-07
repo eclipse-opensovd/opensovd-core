@@ -28,7 +28,7 @@ pub struct Cli {
 
     /// Enable mock entities for testing and development.
     #[cfg(feature = "mock")]
-    #[arg(long)]
+    #[arg(long, env = "SOVD_MOCK")]
     pub mock: bool,
 }
 
@@ -60,4 +60,22 @@ Examples:
 ",
     ]
     .concat()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsStr;
+
+    use clap::CommandFactory;
+
+    use super::Cli;
+
+    #[test]
+    fn every_option_has_an_env_var_named_after_it() {
+        for arg in Cli::command().get_arguments() {
+            let long = arg.get_long().unwrap();
+            let env = format!("SOVD_{}", long.to_uppercase().replace('-', "_"));
+            assert_eq!(arg.get_env(), Some(OsStr::new(&env)), "--{long}");
+        }
+    }
 }

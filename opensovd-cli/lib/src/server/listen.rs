@@ -26,7 +26,7 @@ pub struct ListenArgs {
     /// Path to a Unix socket to listen on. Use '@' prefix for abstract sockets.
     /// When specified, the host:port from --url is ignored.
     #[cfg(unix)]
-    #[arg(long)]
+    #[arg(long, env = "SOVD_UNIX_SOCKET")]
     unix_socket: Option<String>,
 }
 
