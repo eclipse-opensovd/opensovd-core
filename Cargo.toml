@@ -38,7 +38,7 @@ futures = { version = "0.3", default-features = false }
 futures-core = { version = "0.3", default-features = false, features = ["alloc"] }
 indexmap = { version = "2", default-features = false, features = ["std"] }
 jiff = { version = "0.2", default-features = false, features = ["std"] }
-jsonschema = { version = "0.63", default-features = false }
+jsonschema = { version = "0.64", default-features = false }
 jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs", "use_pem"] }
 http = { version = "1", default-features = false, features = ["std"] }
 http-body = { version = "1", default-features = false }
