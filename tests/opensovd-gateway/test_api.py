@@ -21,6 +21,15 @@ def validate_schema(data):
     jsonschema.validate(instance=data, schema=schema, cls=jsonschema.Draft202012Validator)
 
 
+def resolve(client, href):
+    """Resolve an advertised href, such as `/sovd/v1/components/ecu`, per RFC 3986.
+
+    The client base URL ends in the mount path, so httpx would prefix an
+    absolute-path href with it a second time.
+    """
+    return str(client.http.base_url.join(href))
+
+
 def get_json(client, url, params, include_schema):
     """GET a path or an advertised href and return its body."""
     response = client.get(url, params=params)
@@ -38,7 +47,8 @@ def get_references(client, capabilities, path, relation, params, include_schema)
     collection that is not advertised is still served at `path`, empty.
     """
     href = capabilities.get(relation)
-    items = get_json(client, href or path, params, include_schema)["items"]
+    url = resolve(client, href) if href else path
+    items = get_json(client, url, params, include_schema)["items"]
     if href:
         assert href.endswith(path), href
         assert items, f"{href} is advertised but empty"
@@ -85,7 +95,9 @@ def test_traverse_api(client, include_schema):
         component_id = component_item["id"]
 
         # GET component capabilities
-        component = get_json(client, component_item["href"], params, include_schema)
+        component = get_json(
+            client, resolve(client, component_item["href"]), params, include_schema
+        )
         assert component["id"] == component_id
         entities[component_item["href"]] = component
 
@@ -135,7 +147,7 @@ def test_traverse_api(client, include_schema):
         area_id = area_item["id"]
 
         # GET area capabilities
-        area = get_json(client, area_item["href"], params, include_schema)
+        area = get_json(client, resolve(client, area_item["href"]), params, include_schema)
         assert area["id"] == area_id
         entities[area_item["href"]] = area
 
@@ -158,7 +170,7 @@ def test_traverse_api(client, include_schema):
         app_id = app_item["id"]
 
         # GET app capabilities
-        app = get_json(client, app_item["href"], params, include_schema)
+        app = get_json(client, resolve(client, app_item["href"]), params, include_schema)
         assert app["id"] == app_id
         assert "is-located-on" in app  # Every mock app is hosted
         entities[app_item["href"]] = app
@@ -219,7 +231,8 @@ def test_traverse_api(client, include_schema):
                 continue
             target = entity[link]
             assert target in entities, f"{href} {link} {target} is not a listed entity"
-            assert get_json(client, target, params, include_schema)["id"] == entities[target]["id"]
+            linked = get_json(client, resolve(client, target), params, include_schema)
+            assert linked["id"] == entities[target]["id"]
             pairs.add((href, target))
 
     # 10. Each relation matches its reverse relation in both directions
@@ -272,13 +285,13 @@ def test_root_capabilities_areas_link(client):
     assert "areas" in root
 
 
-def links_of(body):
-    """Return the hrefs a response links to: capability links and collection items."""
+def links_of(client, body):
+    """Return the URLs a response links to: capability links and collection items."""
     links = [
-        v for k, v in body.items() if k != "schema" and isinstance(v, str) and v.startswith("http")
+        v for k, v in body.items() if k != "schema" and isinstance(v, str) and v.startswith("/")
     ]
     links += [item["href"] for item in body.get("items", []) if "href" in item]
-    return links
+    return [resolve(client, link) for link in links]
 
 
 def test_capabilities_link_everything_served(client):
@@ -296,7 +309,7 @@ def test_capabilities_link_everything_served(client):
         assert response.status_code == 200, url
         body = response.json()
         capabilities[url] = body
-        pending.extend(links_of(body))
+        pending.extend(links_of(client, body))
 
     # The mock topology has an update provider on the ota_manager app;
     # the walk must reach it for the probe below to mean anything.

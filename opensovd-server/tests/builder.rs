@@ -94,7 +94,7 @@ async fn test_non_default_base_path_is_advertised() {
     let href = json["items"][0]["href"].as_str().unwrap();
 
     assert!(
-        href.starts_with(&format!("http://{}/api/sovd/v1/components/", server.addr)),
+        href.starts_with("/api/sovd/v1/components/"),
         "unexpected href {href}"
     );
 }

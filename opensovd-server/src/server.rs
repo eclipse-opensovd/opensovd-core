@@ -218,8 +218,9 @@ impl<Vendor, Layer> ServerBuilder<Vendor, Layer> {
 
     /// Set the base URI for all SOVD routes.
     ///
-    /// The path determines where the routes are mounted. A scheme, if given, is
-    /// the one advertised in generated URIs; local TLS takes precedence over it.
+    /// The path determines where the routes are mounted and starts every link. A
+    /// scheme, if given, only reaches the `base_uri` in `/version-info`; local TLS
+    /// takes precedence over it.
     ///
     /// # Errors
     ///

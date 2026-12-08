@@ -69,13 +69,13 @@ curl -s http://localhost:7690/sovd/v1/components | jq
       "id": "ecu",
       "name": "Engine Control Unit",
       "translation_id": "ecu.name",
-      "href": "http://localhost:7690/sovd/v1/components/ecu",
+      "href": "/sovd/v1/components/ecu",
       "tags": ["powertrain", "critical"]
     },
     {
       "id": "gateway",
       "name": "Vehicle Gateway",
-      "href": "http://localhost:7690/sovd/v1/components/gateway",
+      "href": "/sovd/v1/components/gateway",
       "tags": ["network"]
     }
   ]

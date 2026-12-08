@@ -21,7 +21,7 @@ pub(crate) async fn app_list(
     parts: Parts,
     Query(query): Query<EntitiesQuery>,
 ) -> Result<Json<Entities>> {
-    let base = super::super::versioned_uri(&parts);
+    let base = super::super::versioned_path(&parts);
     let items = topology
         .read()
         .await
@@ -65,7 +65,7 @@ pub(crate) async fn app_capabilities(
     let variant = super::variant(app.metadata());
     let translation_id = app.translation_id().map(String::from);
 
-    let base = super::super::versioned_uri(&parts);
+    let base = super::super::versioned_path(&parts);
     let own = format!("{base}/{}", encode_path(entity.path()));
     // Direct references, advertised only when the target exists.
     let located_on = topo
@@ -123,8 +123,7 @@ mod tests {
 
         for link in links {
             let href = json[link].as_str().expect(link);
-            let target = href.strip_prefix("http://localhost").unwrap_or(href);
-            let request = Request::builder().uri(target).body(Body::empty()).unwrap();
+            let request = Request::builder().uri(href).body(Body::empty()).unwrap();
             let response = app.clone().oneshot(request).await.unwrap();
             assert_eq!(response.status(), 200, "{link}: {href}");
         }
@@ -153,18 +152,9 @@ mod tests {
 
         assert_eq!(json["id"], "engine_control");
         assert_eq!(json["name"], "Engine Control Application");
-        assert_eq!(
-            json["is-located-on"],
-            "http://localhost/sovd/v1/components/ecu"
-        );
-        assert_eq!(
-            json["belongs-to"],
-            "http://localhost/sovd/v1/areas/powertrain"
-        );
-        assert_eq!(
-            json["data"],
-            "http://localhost/sovd/v1/apps/engine_control/data"
-        );
+        assert_eq!(json["is-located-on"], "/sovd/v1/components/ecu");
+        assert_eq!(json["belongs-to"], "/sovd/v1/areas/powertrain");
+        assert_eq!(json["data"], "/sovd/v1/apps/engine_control/data");
     }
 
     #[tokio::test]
@@ -223,9 +213,6 @@ mod tests {
         assert_eq!(items.len(), 3);
         assert_eq!(items[0]["id"], "engine_control");
         assert_eq!(items[0]["name"], "Engine Control Application");
-        assert_eq!(
-            items[0]["href"],
-            "http://localhost/sovd/v1/apps/engine_control"
-        );
+        assert_eq!(items[0]["href"], "/sovd/v1/apps/engine_control");
     }
 }

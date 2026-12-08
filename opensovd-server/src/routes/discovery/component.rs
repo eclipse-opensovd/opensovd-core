@@ -21,7 +21,7 @@ pub(crate) async fn component_list(
     parts: Parts,
     Query(query): Query<EntitiesQuery>,
 ) -> Result<Json<Entities>> {
-    let base = super::super::versioned_uri(&parts);
+    let base = super::super::versioned_path(&parts);
     let items = topology
         .read()
         .await
@@ -64,7 +64,7 @@ pub(crate) async fn component_capabilities(
     let variant = super::variant(component.metadata());
     let translation_id = component.translation_id().map(String::from);
 
-    let base = super::super::versioned_uri(&parts);
+    let base = super::super::versioned_path(&parts);
     let own = format!("{base}/{}", encode_path(entity.path()));
     // Relation links are only advertised when the relation is not empty.
     let hosts = topo
@@ -125,7 +125,7 @@ pub(crate) async fn component_hosts(
 
     let apps = topo.apps_of_component(component_id);
 
-    let base = super::super::versioned_uri(&parts);
+    let base = super::super::versioned_path(&parts);
     let items: Vec<EntityReference> = apps
         .filter(|e| {
             let tags = e.tags();
@@ -174,15 +174,9 @@ mod tests {
 
         assert_eq!(json["id"], "ecu");
         assert_eq!(json["name"], "Engine Control Unit");
-        assert_eq!(
-            json["hosts"],
-            "http://localhost/sovd/v1/components/ecu/hosts"
-        );
-        assert_eq!(
-            json["belongs-to"],
-            "http://localhost/sovd/v1/areas/powertrain"
-        );
-        assert_eq!(json["data"], "http://localhost/sovd/v1/components/ecu/data");
+        assert_eq!(json["hosts"], "/sovd/v1/components/ecu/hosts");
+        assert_eq!(json["belongs-to"], "/sovd/v1/areas/powertrain");
+        assert_eq!(json["data"], "/sovd/v1/components/ecu/data");
     }
 
     #[tokio::test]
@@ -257,6 +251,6 @@ mod tests {
         assert_eq!(items.len(), 2);
         assert_eq!(items[0]["id"], "ecu");
         assert_eq!(items[0]["name"], "Engine Control Unit");
-        assert_eq!(items[0]["href"], "http://localhost/sovd/v1/components/ecu");
+        assert_eq!(items[0]["href"], "/sovd/v1/components/ecu");
     }
 }

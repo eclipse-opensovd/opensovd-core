@@ -41,7 +41,7 @@ use super::{
     entity::Entity,
     error::Result,
     extract::{Json, Query},
-    versioned_uri,
+    versioned_path,
 };
 use crate::schema::JsonSchema;
 
@@ -71,7 +71,7 @@ async fn log_resources(
     let provider = entity.log_provider(&topology.read().await)?;
     let logs = format!(
         "{}/{}/logs",
-        versioned_uri(&parts),
+        versioned_path(&parts),
         encode_path(entity.path())
     );
     let stream = provider

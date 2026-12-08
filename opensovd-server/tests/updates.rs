@@ -85,7 +85,7 @@ async fn update_lifecycle(#[case] entity_path: &str) {
     assert!(response.headers().contains_key("location"));
     assert_eq!(
         response.headers().get("location").unwrap(),
-        &server.url(&format!("/sovd/v1/{entity_path}updates/firmware-v1"))
+        &format!("/sovd/v1/{entity_path}updates/firmware-v1")
     );
     let body = response.into_body().collect().await.unwrap().to_bytes();
     let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
@@ -275,7 +275,7 @@ async fn update_installation(#[case] phase: &str) {
     assert!(response.headers().contains_key("location"));
     assert_eq!(
         response.headers().get("location").unwrap(),
-        &server.url("/sovd/v1/apps/ota_manager/updates/firmware-v1/status")
+        "/sovd/v1/apps/ota_manager/updates/firmware-v1/status"
     );
 
     // Get the status of the update
@@ -346,7 +346,7 @@ async fn update_installation_failing(#[case] phase: &str) {
     assert!(response.headers().contains_key("location"));
     assert_eq!(
         response.headers().get("location").unwrap(),
-        &server.url("/sovd/v1/updates/firmware-v1/status")
+        "/sovd/v1/updates/firmware-v1/status"
     );
 
     // Get the status of the update
@@ -416,7 +416,7 @@ async fn update_automated() {
     assert!(response.headers().contains_key("location"));
     assert_eq!(
         response.headers().get("location").unwrap(),
-        &server.url("/sovd/v1/apps/ota_manager/updates/firmware-v1/status")
+        "/sovd/v1/apps/ota_manager/updates/firmware-v1/status"
     );
 
     for (phase, status) in [

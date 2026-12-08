@@ -111,10 +111,10 @@ async fn create_updates(
 
     let id = updates.push_from_request(update_request).await?;
 
-    let versioned_uri = super::versioned_uri(&parts);
+    let versioned_path = super::versioned_path(&parts);
     let mut headers = HeaderMap::new();
     let location = HeaderValue::from_str(&format!(
-        "{versioned_uri}{}/updates/{}",
+        "{versioned_path}{}/updates/{}",
         entity
             .path()
             .segments()
@@ -238,11 +238,11 @@ async fn update_package_automated(
 
     updates.automated(&update_package_id).await?;
 
-    let versioned_uri = super::versioned_uri(&parts);
+    let versioned_path = super::versioned_path(&parts);
 
     let mut headers = HeaderMap::new();
     let location = HeaderValue::from_str(&format!(
-        "{versioned_uri}{}/updates/{update_package_id}/status",
+        "{versioned_path}{}/updates/{update_package_id}/status",
         entity
             .path()
             .segments()
@@ -265,11 +265,11 @@ async fn update_package_execute(
 
     updates.execute(&update_package_id).await?;
 
-    let versioned_uri = super::versioned_uri(&parts);
+    let versioned_path = super::versioned_path(&parts);
 
     let mut headers = HeaderMap::new();
     let location = HeaderValue::from_str(&format!(
-        "{versioned_uri}{}/updates/{update_package_id}/status",
+        "{versioned_path}{}/updates/{update_package_id}/status",
         entity
             .path()
             .segments()
@@ -292,11 +292,11 @@ async fn update_package_prepare(
 
     updates.prepare(&update_package_id).await?;
 
-    let versioned_uri = super::versioned_uri(&parts);
+    let versioned_path = super::versioned_path(&parts);
 
     let mut headers = HeaderMap::new();
     let location = HeaderValue::from_str(&format!(
-        "{versioned_uri}{}/updates/{update_package_id}/status",
+        "{versioned_path}{}/updates/{update_package_id}/status",
         entity
             .path()
             .segments()

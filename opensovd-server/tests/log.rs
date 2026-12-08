@@ -207,20 +207,11 @@ async fn log_resources_advertise_snapshot_config_and_live_stream() {
     let (status, body) = get_json(&server, "/sovd/v1/apps/diag-app/logs?include-schema=true").await;
 
     assert_eq!(status, hyper::StatusCode::OK);
-    assert_eq!(
-        body["entries"],
-        format!("http://{}/sovd/v1/apps/diag-app/logs/entries", server.addr)
-    );
-    assert_eq!(
-        body["config"],
-        format!("http://{}/sovd/v1/apps/diag-app/logs/config", server.addr)
-    );
+    assert_eq!(body["entries"], "/sovd/v1/apps/diag-app/logs/entries");
+    assert_eq!(body["config"], "/sovd/v1/apps/diag-app/logs/config");
     assert_eq!(
         body["x-opensovd-log-streams"],
-        format!(
-            "http://{}/sovd/v1/apps/diag-app/logs/x-opensovd-log-streams",
-            server.addr
-        )
+        "/sovd/v1/apps/diag-app/logs/x-opensovd-log-streams"
     );
     assert!(body["schema"].is_object());
 }

@@ -21,7 +21,7 @@ pub(crate) async fn area_list(
     parts: Parts,
     Query(query): Query<EntitiesQuery>,
 ) -> Result<Json<Entities>> {
-    let base = super::super::versioned_uri(&parts);
+    let base = super::super::versioned_path(&parts);
     let items = topology
         .read()
         .await
@@ -65,7 +65,7 @@ pub(crate) async fn area_capabilities(
     let variant = super::variant(area.metadata());
     let translation_id = area.translation_id().map(String::from);
 
-    let base = super::super::versioned_uri(&parts);
+    let base = super::super::versioned_path(&parts);
     // Relation links are only advertised when the relation is not empty.
     let has_members = topo.components_of_area(area_id).next().is_some()
         || topo.apps_of_area(area_id).next().is_some();
@@ -96,7 +96,7 @@ pub(crate) async fn area_contains(
     let topo = topology.read().await;
     let area_id = entity.area(&topo)?.id();
 
-    let base = super::super::versioned_uri(&parts);
+    let base = super::super::versioned_path(&parts);
     let mut items = Vec::new();
 
     // Add contained components
@@ -170,10 +170,7 @@ mod tests {
 
         assert_eq!(json["id"], "powertrain");
         assert_eq!(json["name"], "Powertrain Domain");
-        assert_eq!(
-            json["contains"],
-            "http://localhost/sovd/v1/areas/powertrain/contains"
-        );
+        assert_eq!(json["contains"], "/sovd/v1/areas/powertrain/contains");
     }
 
     #[tokio::test]
@@ -230,9 +227,6 @@ mod tests {
         assert_eq!(items.len(), 2);
         assert_eq!(items[0]["id"], "powertrain");
         assert_eq!(items[0]["name"], "Powertrain Domain");
-        assert_eq!(
-            items[0]["href"],
-            "http://localhost/sovd/v1/areas/powertrain"
-        );
+        assert_eq!(items[0]["href"], "/sovd/v1/areas/powertrain");
     }
 }

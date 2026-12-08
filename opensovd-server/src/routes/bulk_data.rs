@@ -39,7 +39,7 @@ use crate::routes::{
     entity::Entity,
     error::{Result, bulk_data_error},
     extract::{Json, Path, Query, TypedHeader},
-    versioned_uri,
+    versioned_path,
 };
 use crate::schema::JsonSchema;
 
@@ -337,7 +337,7 @@ async fn bulk_data_upload(
     let mut headers = HeaderMap::new();
     let location = HeaderValue::from_str(&format!(
         "{}/{}/bulk-data/{}/{}",
-        versioned_uri(&parts),
+        versioned_path(&parts),
         encode_path(entity.path()),
         encode_path_segment(&category),
         encode_path_segment(&filename),

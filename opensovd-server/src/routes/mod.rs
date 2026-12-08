@@ -89,14 +89,29 @@ fn advertised(parts: &Parts) -> (&str, &str) {
         .map_or(("http", ""), |b| (b.scheme.as_str(), b.path.as_str()))
 }
 
+/// The path of the versioned API, such as `/sovd/v1`, without scheme and host.
+///
+/// Links in replies and `Location` headers build on this path. ISO 17978-3 types
+/// links as `uri-reference`, and a path stays valid when a proxy in front of the
+/// server changes scheme or host.
+pub(crate) fn versioned_path(parts: &Parts) -> String {
+    let (_, path) = advertised(parts);
+    format!("{path}/{API_VERSION}")
+}
+
+/// The absolute URI of the versioned API, such as `http://host/sovd/v1`, from
+/// the advertised scheme and the request `Host` header.
+///
+/// Only for the `base_uri` in `/version-info`, which clients use to find the
+/// versioned API; links in other replies use [`versioned_path`].
 pub(crate) fn versioned_uri(parts: &Parts) -> String {
-    let (scheme, path) = advertised(parts);
+    let (scheme, _) = advertised(parts);
     let host = parts
         .headers
         .get(HOST)
         .and_then(|h| h.to_str().ok())
         .unwrap_or("localhost");
-    format!("{scheme}://{host}{path}/{API_VERSION}")
+    format!("{scheme}://{host}{}", versioned_path(parts))
 }
 
 /// The request URI before nesting stripped a prefix.
@@ -322,6 +337,33 @@ mod tests {
                 format!("Invalid UTF-8 in `{param}`"),
                 "{path}"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn links_carry_the_path_but_no_scheme_or_host() {
+        let app = test_router(create_mock_topology().await);
+
+        for path in [
+            "/sovd/v1",
+            "/sovd/v1/components",
+            "/sovd/v1/components/ecu",
+            "/sovd/v1/areas/powertrain",
+            "/sovd/v1/apps/engine_control",
+        ] {
+            let request = Request::builder()
+                .uri(path)
+                .header("host", "vehicle.example:8443")
+                .body(Body::empty())
+                .unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), 200, "{path}");
+
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            let body = std::str::from_utf8(&body).unwrap();
+            assert!(body.contains("\"/sovd/v1/"), "{path}: {body}");
+            assert!(!body.contains("://"), "{path}: {body}");
+            assert!(!body.contains("vehicle.example"), "{path}: {body}");
         }
     }
 }

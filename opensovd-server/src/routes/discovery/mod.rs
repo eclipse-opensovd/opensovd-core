@@ -38,7 +38,7 @@ pub(super) async fn server_capabilities(
     parts: Parts,
     Query(query): Query<EntityCapabilitiesQuery>,
 ) -> Result<Json<EntityCapabilities>> {
-    let base = super::versioned_uri(&parts);
+    let base = super::versioned_path(&parts);
     let topo = topology.read().await;
 
     // Only include entity collection links if there are entities of that type
