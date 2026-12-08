@@ -44,6 +44,10 @@ pub type OwnEndpoint = Arc<dyn Fn(SocketAddr) -> bool + Send + Sync>;
 /// How many servers are probed at once.
 const PROBES: usize = 8;
 
+/// How many addresses of a server a probe tries, so that one announcement
+/// cannot hold a probe for long.
+const ADDRESSES: usize = 8;
+
 /// When servers are probed.
 #[derive(Clone, Copy)]
 struct Pace {
@@ -218,7 +222,9 @@ impl State {
 
     fn is_own(&self, server: &DiscoveredServer) -> bool {
         self.own.as_ref().is_some_and(|own| {
-            address(&server.addresses).is_some_and(|ip| own(SocketAddr::new(ip, server.port)))
+            addresses(&server.addresses)
+                .first()
+                .is_some_and(|ip| own(SocketAddr::new(*ip, server.port)))
         })
     }
 
@@ -226,6 +232,8 @@ impl State {
         match event {
             BrowseEvent::Resolved(server) => {
                 if self.is_own(&server) {
+                    // It may have named another server before.
+                    self.forget(&server.fullname);
                     return;
                 }
                 if let Some(pending) = self.pending.get(&server.fullname) {
@@ -267,6 +275,7 @@ impl State {
         let permits = Arc::clone(&self.permits);
         let name = server.fullname.clone();
         let task_server = server.clone();
+        let own = self.own.clone();
         let handle = self.probes.spawn(async move {
             // It waits without a permit, so that a server that keeps failing
             // holds up the probes of no other.
@@ -275,7 +284,15 @@ impl State {
             }
             let result = {
                 let _permit = permits.acquire_owned().await;
-                probe(task_server.clone(), timeouts).await
+                // An address such as that of a container bridge may be one
+                // of this host as well, and is not one to fall back to.
+                let mut target = task_server.clone();
+                if let Some(own) = own {
+                    target
+                        .addresses
+                        .retain(|ip| !own(SocketAddr::new(*ip, target.port)));
+                }
+                probe(target, timeouts).await
             };
             Probed {
                 name,
@@ -396,12 +413,26 @@ async fn upstream(
         let reason = format!("only http upstreams are supported, the accessurl is {scheme}");
         return Err(unusable(reason));
     }
-    let ip = address(&server.addresses)
-        .ok_or_else(|| unusable("the announcement has no usable address".to_owned()))?;
-    let origin = SocketAddr::new(ip, server.port);
+    let mut failure = unusable("the announcement has no usable address".to_owned());
+    for ip in addresses(&server.addresses).into_iter().take(ADDRESSES) {
+        match upstream_at(SocketAddr::new(ip, server.port), path, timeouts).await {
+            Ok(found) => return Ok(found),
+            Err(error) => failure = error.context(format!("at {ip}")),
+        }
+    }
+    Err(failure)
+}
+
+/// The API at `origin`, whose `/version-info` is below `path`, and the
+/// upstream that forwards to it.
+async fn upstream_at(
+    origin: SocketAddr,
+    path: &str,
+    timeouts: Timeouts,
+) -> anyhow::Result<(Uri, Upstream)> {
     let root: Uri = format!("http://{origin}{path}")
         .parse()
-        .map_err(|error| unusable(format!("invalid accessurl: {error}")))?;
+        .map_err(|error| anyhow::Error::new(Unusable(format!("invalid accessurl: {error}"))))?;
     let base = api_path(&root, timeouts).await?;
     let api: Uri = format!("http://{origin}{base}")
         .parse()
@@ -411,18 +442,16 @@ async fn upstream(
     Ok((api, upstream))
 }
 
-/// The address to reach a server at: IPv4 first, and no IPv6 link-local one,
+/// The addresses to reach a server at: IPv4 first, and no IPv6 link-local one,
 /// which needs a scope the announcement does not carry.
-fn address(addresses: &[IpAddr]) -> Option<IpAddr> {
+fn addresses(announced: &[IpAddr]) -> Vec<IpAddr> {
     let usable = |ip: &&IpAddr| match ip {
         IpAddr::V4(v4) => !v4.is_unspecified(),
         IpAddr::V6(v6) => !v6.is_unspecified() && !v6.is_unicast_link_local(),
     };
-    addresses
-        .iter()
-        .filter(usable)
-        .min_by_key(|ip| ip.is_ipv6())
-        .copied()
+    let mut usable: Vec<_> = announced.iter().filter(usable).copied().collect();
+    usable.sort_by_key(IpAddr::is_ipv6);
+    usable
 }
 
 /// The path of the API below `root`, the parent of `/version-info`, as the
@@ -471,6 +500,7 @@ mod tests {
     use std::sync::Mutex;
 
     use opensovd_server::Topology;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::sync::mpsc;
     use tokio::task::JoinHandle;
 
@@ -853,15 +883,67 @@ mod tests {
             |ips: &[&str]| -> Vec<IpAddr> { ips.iter().map(|ip| ip.parse().unwrap()).collect() };
 
         assert_eq!(
-            address(&ips(&["2001:db8::1", "192.0.2.1"])),
-            Some("192.0.2.1".parse().unwrap())
+            addresses(&ips(&["2001:db8::1", "192.0.2.2", "192.0.2.1"])),
+            ips(&["192.0.2.2", "192.0.2.1", "2001:db8::1"])
         );
         assert_eq!(
-            address(&ips(&["fe80::1", "2001:db8::1"])),
-            Some("2001:db8::1".parse().unwrap())
+            addresses(&ips(&["fe80::1", "2001:db8::1"])),
+            ips(&["2001:db8::1"])
         );
-        assert_eq!(address(&ips(&["fe80::1"])), None);
-        assert_eq!(address(&[]), None);
+        assert_eq!(addresses(&ips(&["fe80::1", "0.0.0.0"])), ips(&[]));
+    }
+
+    #[tokio::test]
+    async fn the_next_address_is_tried_when_the_preferred_one_does_not_answer() {
+        let listener = tokio::net::TcpListener::bind("[::1]:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0; 1024];
+            let _ = stream.read(&mut request).await.unwrap();
+            let body = r#"{"sovd_info":[{"base_uri":"/sovd/v1"}]}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+        });
+        let timeouts = Timeouts {
+            connect: Duration::from_secs(1),
+            discovery: Duration::from_secs(1),
+        };
+        let mut found = at(SERVER, port, "::1");
+        found.addresses.push("127.0.0.1".parse().unwrap());
+        found.access_url = Some(format!("http://h.local:{port}/sovd"));
+
+        let (api, _) = upstream(&found, timeouts).await.unwrap();
+
+        assert_eq!(api.to_string(), format!("http://[::1]:{port}/sovd/v1"));
+    }
+
+    #[tokio::test]
+    async fn a_probe_does_not_get_the_addresses_of_the_gateway() {
+        let harness = Harness::start(|_, _| (Duration::ZERO, true));
+        let mut peer = at(SERVER, 1, "192.0.2.20");
+        peer.addresses.push("192.0.2.10".parse().unwrap());
+
+        harness.send(BrowseEvent::Resolved(peer));
+
+        assert!(harness.takes(SERVER).await);
+        assert_eq!(harness.calls(), [at(SERVER, 1, "192.0.2.20")]);
+    }
+
+    #[tokio::test]
+    async fn an_announcement_that_turns_local_removes_the_upstream() {
+        let harness = Harness::start(|_, _| (Duration::ZERO, true));
+        harness.send(BrowseEvent::Resolved(at(SERVER, 2, "192.0.2.20")));
+        assert!(eventually(|| harness.calls().len() == 1).await);
+        tokio::time::sleep(ms(50)).await;
+
+        harness.send(BrowseEvent::Resolved(at(SERVER, 1, "192.0.2.10")));
+        tokio::time::sleep(ms(50)).await;
+
+        assert!(!harness.take(SERVER));
     }
 
     #[test]
