@@ -486,7 +486,8 @@ async fn an_upstream_that_refuses_keeps_the_entity_from_later_ones() {
 
     a.set_status(403);
     assert_eq!(get(&server, "/components/both/faults").await.0, 403);
-    assert_eq!(b.seen(), ["GET /components/both"]);
+    // The look at `b` is cancelled once `a` answers, so it may not arrive.
+    assert!(b.seen().iter().all(|seen| seen == "GET /components/both"));
     a.clear_status();
     assert_eq!(
         get(&server, "/components/both/faults").await,
@@ -1332,4 +1333,83 @@ async fn a_replaced_earlier_discovered_upstream_can_take_ownership() {
         get(&server, "/components/hovr4000").await,
         (200, "replacement".to_owned())
     );
+}
+
+#[rstest]
+#[case(403)]
+#[case(503)]
+#[timeout(std::time::Duration::from_secs(10))]
+#[tokio::test]
+async fn entity_lists_keep_configured_entries_without_a_known_owner(#[case] status: u16) {
+    let configured = Backend::new("configured", &["shared"]);
+    *configured.entity_status.lock().unwrap() = Some(status);
+    let other = Backend::new("other", &[]);
+    let found = Backend::new("found", &["shared"]);
+    let upstreams =
+        [&configured, &other].map(|backend| backend.upstream().routes([ForwardRoute::Entities]));
+    let (server, federation) = start_federation(upstreams.into()).await;
+    federation.add_discovered("found", found.upstream());
+
+    let (_, json) = send(&server, Method::GET, "/components", b"").await;
+
+    let names: Vec<_> = entities(json)
+        .into_iter()
+        .filter(|item| item.id == "shared")
+        .map(|item| item.name)
+        .collect();
+    assert_eq!(names, ["configured"]);
+}
+
+/// An upstream that lists `count` components, if any, and answers nothing else.
+fn listing_only(count: usize) -> Upstream {
+    Upstream::new(tower::service_fn(
+        move |request: Request<opensovd_server::Body>| async move {
+            if count == 0 || request.uri().path() != "/components" {
+                pending::<()>().await;
+            }
+            let items: Vec<_> = (0..count)
+                .map(|n| format!(r#"{{"id":"e{n}","name":"hanging","href":"http://x/e{n}"}}"#))
+                .collect();
+            let body = format!(r#"{{"items":[{}]}}"#, items.join(","));
+            Ok::<_, Infallible>(Response::new(Full::new(Bytes::from(body))))
+        },
+    ))
+}
+
+#[rstest]
+#[timeout(std::time::Duration::from_secs(10))]
+#[tokio::test]
+async fn the_owner_is_not_held_up_by_later_upstreams() {
+    let found = Backend::new("found", &["hovr4000"]);
+    let (server, federation) = start_federation(Vec::new()).await;
+    federation.add_discovered("found", found.upstream());
+    federation.add_discovered(
+        "hanging",
+        listing_only(0).discovery_timeout(std::time::Duration::from_secs(60)),
+    );
+
+    assert_eq!(
+        get(&server, "/components/hovr4000").await,
+        (200, "found".to_owned())
+    );
+}
+
+#[rstest]
+#[timeout(std::time::Duration::from_secs(10))]
+#[tokio::test]
+async fn checking_the_owners_of_a_list_takes_a_bounded_time() {
+    let configured = Backend::new("configured", &["own"]);
+    let timeout = std::time::Duration::from_millis(200);
+    let upstream = configured.upstream().discovery_timeout(timeout);
+    let (server, federation) = start_federation(vec![upstream]).await;
+    // One after the other, 16 at a time, these would take 20 s.
+    federation.add_discovered("hanging", listing_only(1600).discovery_timeout(timeout));
+    let started = std::time::Instant::now();
+
+    let (_, json) = send(&server, Method::GET, "/components", b"").await;
+
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    let items = entities(json);
+    assert!(items.iter().any(|item| item.id == "own"));
+    assert!(items.iter().all(|item| item.name != "hanging"));
 }
