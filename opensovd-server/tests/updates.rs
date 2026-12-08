@@ -133,6 +133,20 @@ async fn update_lifecycle(#[case] entity_path: &str) {
     assert!(response.status().is_success());
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
 
+    // Deleting the same update again should report that it no longer exists.
+    let response = request(
+        &server.url(&format!("/sovd/v1/{entity_path}updates/firmware-v1")),
+        http::Method::DELETE,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json["error_code"], "vendor-specific");
+    assert_eq!(json["vendor_code"], "entity-not-found");
+
     // Verify that the update no longer appears in the list.
     let response = request(
         &server.url(&format!("/sovd/v1/{entity_path}updates")),
@@ -149,6 +163,24 @@ async fn update_lifecycle(#[case] entity_path: &str) {
         json["items"].as_array().unwrap().as_slice(),
         [] as [&str; 0]
     );
+}
+
+#[tokio::test]
+async fn delete_unknown_update_returns_not_found() {
+    let server = mock_server().await;
+
+    let response = request(
+        &server.url("/sovd/v1/apps/ota_manager/updates/not-there"),
+        http::Method::DELETE,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json["error_code"], "vendor-specific");
+    assert_eq!(json["vendor_code"], "entity-not-found");
 }
 
 #[rstest::rstest]
