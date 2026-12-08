@@ -193,7 +193,9 @@ impl Updates {
 
     #[must_use]
     pub async fn remove(&self, update_package_id: &str) -> bool {
-        self.remove_if_present(update_package_id).await.unwrap_or(true)
+        self.remove_if_present(update_package_id)
+            .await
+            .unwrap_or(true)
     }
 
     /// Removes an update unless it is still active.
