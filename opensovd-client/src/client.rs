@@ -10,6 +10,7 @@ use hyper_util::{
     client::legacy::{self, connect::HttpConnector},
     rt::TokioExecutor,
 };
+use iri_string::types::{UriAbsoluteStr, UriReferenceStr};
 use opensovd_models::UriReference;
 use serde::{Serialize, de::DeserializeOwned};
 use thiserror::Error;
@@ -299,8 +300,11 @@ impl Client {
     }
 
     /// GET the JSON resource at an href the server advertised.
+    ///
+    /// On the Unix socket transport, a link to another host still goes to the same
+    /// socket; only the `Host` header differs.
     pub(crate) async fn follow<T: DeserializeOwned>(&self, href: &UriReference) -> Result<T> {
-        self.get_uri(href.0.parse()?).await
+        self.get_uri(resolve_link(&self.base_uri, &href.0)?).await
     }
 
     async fn get_uri<T: DeserializeOwned>(&self, uri: http::Uri) -> Result<T> {
@@ -434,6 +438,64 @@ pub(crate) fn build_uri_with_query(
     Ok(build_uri_query_string(&base, query).parse()?)
 }
 
+/// Resolve a link from the server against `base_uri` (RFC 3986 section 5.2).
+///
+/// ISO 17978-3 types links as `uri-reference`, so a server may send an absolute URI or
+/// a reference such as `/sovd/v1/components/ecu`. Absolute URIs are used as they are,
+/// apart from dot segments; network-path (`//host/path`) and absolute-path (`/path`)
+/// references take the missing parts from `base_uri`.
+///
+/// Relative-path references (`areas/body`, `../x`, `?q`) are rejected: RFC 3986 resolves
+/// them against the URI of the response that carried them, not the client base URI, so
+/// guessing a base would silently reach the wrong resource.
+pub(crate) fn resolve_link(base_uri: &http::Uri, href: &str) -> Result<http::Uri> {
+    let reference = parse_reference(href)?;
+    let relative_path = reference.scheme_str().is_none()
+        && reference.authority_str().is_none()
+        && !reference.path_str().starts_with('/');
+    if relative_path {
+        return Err(Error::RelativePathLink(reference.as_str().to_owned()));
+    }
+    resolve(base_uri, reference)
+}
+
+/// Resolve any URI reference against `base` (RFC 3986 section 5.2), where `base` is
+/// the URI of the response that carried the reference.
+pub(crate) fn resolve_reference(base: &http::Uri, href: &str) -> Result<http::Uri> {
+    resolve(base, parse_reference(href)?)
+}
+
+/// Parse `href` as a URI reference without its fragment, which is never sent to the
+/// server.
+fn parse_reference(href: &str) -> Result<&UriReferenceStr> {
+    let href = href.split_once('#').map_or(href, |(before, _)| before);
+    UriReferenceStr::new(href).map_err(|e| invalid_link(href, e))
+}
+
+fn resolve(base: &http::Uri, reference: &UriReferenceStr) -> Result<http::Uri> {
+    let base = base.to_string();
+    let base = UriAbsoluteStr::new(&base)
+        .map_err(|_| invalid_link(reference.as_str(), BaseNotAbsolute(base.clone())))?;
+    let resolved = reference.resolve_against(base);
+    resolved
+        .ensure_rfc3986_normalizable()
+        .map_err(|e| invalid_link(reference.as_str(), e))?;
+    Ok(resolved.to_string().parse()?)
+}
+
+/// The client base URI, such as `/sovd/v1` from the builder, has no scheme or host,
+/// so no link can be resolved against it.
+#[derive(Debug, thiserror::Error)]
+#[error("client base URI {0} is not an absolute URI")]
+struct BaseNotAbsolute(String);
+
+fn invalid_link(href: &str, source: impl std::error::Error + Send + Sync + 'static) -> Error {
+    Error::InvalidLink {
+        href: href.to_owned(),
+        source: Box::new(source),
+    }
+}
+
 /// Append query parameters to an already-formed URI string.
 pub(crate) fn build_uri_query_string(base: &str, query: &[(&str, &str)]) -> String {
     if query.is_empty() {
@@ -441,4 +503,158 @@ pub(crate) fn build_uri_query_string(base: &str, query: &[(&str, &str)]) -> Stri
     }
     let qs: Vec<String> = query.iter().map(|(k, v)| format!("{k}={v}")).collect();
     format!("{base}?{}", qs.join("&"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn resolve(base: &str, href: &str) -> String {
+        resolve_link(&base.parse().unwrap(), href)
+            .unwrap()
+            .to_string()
+    }
+
+    #[test]
+    fn absolute_uri_is_unchanged() {
+        assert_eq!(
+            resolve(
+                "http://localhost/sovd/v1",
+                "https://example.com:8443/sovd/v1/areas/body"
+            ),
+            "https://example.com:8443/sovd/v1/areas/body"
+        );
+    }
+
+    #[test]
+    fn absolute_path_takes_scheme_and_authority_from_base() {
+        assert_eq!(
+            resolve("http://localhost:7690/sovd/v1", "/sovd/v1/components/ecu"),
+            "http://localhost:7690/sovd/v1/components/ecu"
+        );
+        assert_eq!(
+            resolve(
+                "https://gw.example/sovd/v1",
+                "/sovd/v1/apps/a?include-schema=true#x"
+            ),
+            "https://gw.example/sovd/v1/apps/a?include-schema=true"
+        );
+    }
+
+    #[test]
+    fn absolute_path_removes_dot_segments() {
+        assert_eq!(
+            resolve("http://localhost/sovd/v1", "/sovd/v1/apps/../areas/./body"),
+            "http://localhost/sovd/v1/areas/body"
+        );
+        assert_eq!(
+            resolve("http://localhost/sovd/v1", "/../sovd/v1/areas/.."),
+            "http://localhost/sovd/v1/"
+        );
+    }
+
+    #[test]
+    fn network_path_takes_scheme_from_base() {
+        assert_eq!(
+            resolve(
+                "https://localhost/sovd/v1",
+                "//other:7690/sovd/v1/areas/body"
+            ),
+            "https://other:7690/sovd/v1/areas/body"
+        );
+    }
+
+    #[test]
+    fn absolute_uri_removes_dot_segments() {
+        assert_eq!(
+            resolve(
+                "http://localhost/sovd/v1",
+                "http://h/sovd/v1/apps/../areas/body"
+            ),
+            "http://h/sovd/v1/areas/body"
+        );
+    }
+
+    #[test]
+    fn percent_encoded_dot_segments_are_dot_segments() {
+        // RFC 3986 section 6.2.2.2: %2E is an unreserved period, so it forms dot segments.
+        assert_eq!(
+            resolve("http://localhost/sovd/v1", "http://h/a/%2E%2E/b"),
+            "http://h/b"
+        );
+        assert_eq!(
+            resolve(
+                "http://localhost/sovd/v1",
+                "/sovd/v1/apps/%2e%2e/areas/body"
+            ),
+            "http://localhost/sovd/v1/areas/body"
+        );
+    }
+
+    #[test]
+    fn percent_encoded_slash_is_kept() {
+        assert_eq!(
+            resolve("http://localhost/sovd/v1", "/sovd/v1/apps/a%2F..%2Fb"),
+            "http://localhost/sovd/v1/apps/a%2F..%2Fb"
+        );
+    }
+
+    #[test]
+    fn base_without_scheme_names_the_base() {
+        let base: http::Uri = "/sovd/v1".parse().unwrap();
+        let Err(Error::InvalidLink { href, source }) = resolve_link(&base, "/sovd/v1/areas/body")
+        else {
+            panic!("expected InvalidLink");
+        };
+        assert_eq!(href, "/sovd/v1/areas/body");
+        assert_eq!(
+            source.to_string(),
+            "client base URI /sovd/v1 is not an absolute URI"
+        );
+    }
+
+    #[test]
+    fn relative_path_is_rejected() {
+        let base: http::Uri = "http://localhost/sovd/v1".parse().unwrap();
+        for href in ["areas/body", "../areas/body", "?q=1", ""] {
+            assert!(
+                matches!(
+                    resolve_link(&base, href),
+                    Err(Error::RelativePathLink(rejected)) if rejected == href
+                ),
+                "{href:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_absolute_uri_is_rejected() {
+        let base: http::Uri = "http://localhost/sovd/v1".parse().unwrap();
+        assert!(matches!(
+            resolve_link(&base, "a:b/c d"),
+            Err(Error::InvalidLink { href, .. }) if href == "a:b/c d"
+        ));
+    }
+
+    #[test]
+    fn reference_resolves_against_the_response_uri() {
+        let base = "http://localhost:7690/sovd/version-info?include-schema=true";
+        let reference = |href| {
+            resolve_reference(&base.parse().unwrap(), href)
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(reference("v1"), "http://localhost:7690/sovd/v1");
+        assert_eq!(reference("./v1/"), "http://localhost:7690/sovd/v1/");
+        assert_eq!(reference("../v1"), "http://localhost:7690/v1");
+        assert_eq!(reference("/v1"), "http://localhost:7690/v1");
+        assert_eq!(
+            reference(""),
+            "http://localhost:7690/sovd/version-info?include-schema=true"
+        );
+        assert_eq!(
+            reference("?x=1"),
+            "http://localhost:7690/sovd/version-info?x=1"
+        );
+    }
 }

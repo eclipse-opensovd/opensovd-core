@@ -47,6 +47,26 @@ pub enum Error {
     /// Invalid URI.
     #[error("invalid uri: {0}")]
     InvalidUri(#[from] http::uri::InvalidUri),
+
+    /// A link from the server is not a valid URI reference, or the client base URI it
+    /// resolves against is not an absolute URI.
+    ///
+    /// Separate from [`Error::InvalidUri`] because `http::uri::InvalidUri` cannot be built
+    /// from another parser's error.
+    #[error("invalid link {href}: {source}")]
+    InvalidLink {
+        /// The link as the server sent it, without its fragment.
+        href: String,
+        /// Why the link is invalid.
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
+
+    /// A link from the server is a relative-path reference such as `areas/body`.
+    ///
+    /// Only absolute URIs and references starting with `/` are followed.
+    #[error("unsupported relative-path link: {0}")]
+    RelativePathLink(String),
 }
 
 /// A `Result` alias where the `Err` variant is [`Error`].

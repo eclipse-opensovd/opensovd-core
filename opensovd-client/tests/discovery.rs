@@ -46,6 +46,60 @@ async fn select_reuses_transport() {
 }
 
 #[tokio::test]
+async fn select_resolves_absolute_path_base_uri() {
+    let mut b = Connector::builder();
+    b.expect()
+        .with_uri("http://localhost:7690/sovd/version-info")
+        .returning(
+            json!({"sovd_info": [{
+                "version": "1.1.0",
+                "base_uri": "/sovd/v1"
+            }]})
+            .to_string(),
+        )
+        .unwrap();
+    b.expect()
+        .with_uri("http://localhost:7690/sovd/v1/components")
+        .returning(json!({"items": []}).to_string())
+        .unwrap();
+
+    let client = discovery(b.build())
+        .select(|s: &SovdInfo<serde_json::Value>| s.version == "1.1.0")
+        .await
+        .unwrap();
+
+    let list = client.list_components().send().await.unwrap();
+    assert!(list.items.is_empty());
+}
+
+#[tokio::test]
+async fn select_resolves_relative_path_base_uri() {
+    let mut b = Connector::builder();
+    b.expect()
+        .with_uri("http://localhost:7690/sovd/version-info")
+        .returning(
+            json!({"sovd_info": [{
+                "version": "1.1.0",
+                "base_uri": "v1"
+            }]})
+            .to_string(),
+        )
+        .unwrap();
+    b.expect()
+        .with_uri("http://localhost:7690/sovd/v1/components")
+        .returning(json!({"items": []}).to_string())
+        .unwrap();
+
+    let client = discovery(b.build())
+        .select(|s: &SovdInfo<serde_json::Value>| s.version == "1.1.0")
+        .await
+        .unwrap();
+
+    let list = client.list_components().send().await.unwrap();
+    assert!(list.items.is_empty());
+}
+
+#[tokio::test]
 async fn select_inherits_request_timeout() {
     let mut b = Connector::builder();
     b.expect()

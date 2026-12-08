@@ -14,6 +14,7 @@ categories.workspace = true
 
 [dependencies]
 opensovd-models = { workspace = true }
+iri-string = { workspace = true }
 hyper = { workspace = true, features = ["client", "http1"] }
 hyper-util = { workspace = true, features = ["client-legacy", "http1", "tokio"] }
 http = { workspace = true }

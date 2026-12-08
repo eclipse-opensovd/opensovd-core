@@ -11,7 +11,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixListener;
 
 /// Accept one connection, read HTTP headers, then write a canned 200 response.
-async fn serve_one(listener: &UnixListener, body: &str) {
+///
+/// Returns the request line.
+async fn serve_one(listener: &UnixListener, body: &str) -> String {
     let (mut stream, _) = listener.accept().await.unwrap();
 
     // Read until we see the end of the HTTP headers.
@@ -31,6 +33,11 @@ async fn serve_one(listener: &UnixListener, body: &str) {
     );
     stream.write_all(response.as_bytes()).await.unwrap();
     stream.shutdown().await.unwrap();
+    String::from_utf8_lossy(&buf)
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .to_owned()
 }
 
 #[tokio::test]
@@ -57,6 +64,37 @@ async fn connect_unix_path() {
     // Clean up.
     let _ = std::fs::remove_file(&sock_path);
     let _ = std::fs::remove_dir(&dir);
+}
+
+#[tokio::test]
+async fn connect_unix_follows_relative_link() {
+    let dir = TempDir::new().unwrap();
+    let sock_path = dir.path().join("test.sock");
+    let listener = UnixListener::bind(&sock_path).unwrap();
+
+    let server = tokio::spawn(async move {
+        let component = r#"{"id":"ecu1","name":"ECU 1","belongs-to":"/sovd/v1/areas/body"}"#;
+        let first = serve_one(&listener, component).await;
+        let second = serve_one(&listener, r#"{"id":"body","name":"Body"}"#).await;
+        (first, second)
+    });
+
+    let client =
+        opensovd_client::Client::connect_unix("http://localhost/sovd/v1", &sock_path).unwrap();
+    let area = client
+        .component("ecu1")
+        .belongs_to()
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(area.id, "body");
+
+    let (first, second) = server.await.unwrap();
+    assert!(
+        first.starts_with("GET /sovd/v1/components/ecu1 "),
+        "{first}"
+    );
+    assert!(second.starts_with("GET /sovd/v1/areas/body "), "{second}");
 }
 
 #[cfg(target_os = "linux")]

@@ -9,7 +9,7 @@ use tokio::sync::OnceCell;
 
 #[cfg(unix)]
 use crate::client::BuilderError;
-use crate::client::Client;
+use crate::client::{Client, build_uri_with_query, resolve_reference};
 use crate::error::{Error, Result};
 
 /// Client for the unversioned SOVD `/version-info` endpoint.
@@ -77,8 +77,11 @@ impl Discovery {
             .ok_or(Error::NoMatchingVersion)?
             .base_uri
             .0;
+        // base_uri is a uri-reference; resolve it against the /version-info URI that
+        // carried it.
+        let version_info = build_uri_with_query(&self.inner.base_uri, "/version-info", &[])?;
         Ok(Client {
-            base_uri: advertised.parse()?,
+            base_uri: resolve_reference(&version_info, &advertised)?,
             timeout: self.inner.timeout,
             http: self.inner.http.clone(),
         })
