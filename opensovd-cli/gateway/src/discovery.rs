@@ -428,7 +428,10 @@ fn address(addresses: &[IpAddr]) -> Option<IpAddr> {
 /// The path of the API below `root`, the parent of `/version-info`, as the
 /// first entry of its `/version-info` names it, such as `/sovd/v1`.
 async fn api_path(root: &Uri, timeouts: Timeouts) -> anyhow::Result<String> {
-    let service = UpstreamProxy::new(root, timeouts.connect)?.into_service();
+    // The proxy reads compressed JSON before it returns the response.
+    let service = UpstreamProxy::new(root, timeouts.connect)?
+        .json_limit(VERSION_INFO_LIMIT)
+        .into_service();
     let request = Request::builder()
         .method(Method::GET)
         .uri("/version-info")
