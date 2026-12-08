@@ -56,7 +56,7 @@ use std::time::Duration;
 use axum::response::IntoResponse;
 use bytes::Bytes;
 use futures::future::{BoxFuture, join_all};
-use futures::stream::{self, StreamExt};
+use futures::stream::{self, FuturesOrdered, StreamExt};
 use http::header::{
     self, AUTHORIZATION, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, HeaderName,
     IF_MATCH, IF_MODIFIED_SINCE, IF_NONE_MATCH, IF_RANGE, IF_UNMODIFIED_SINCE, RANGE,
@@ -753,10 +753,17 @@ impl Federation {
         let Ok(uri) = format!("/{key}").parse::<Uri>() else {
             return Destination::Routes;
         };
-        let looks = candidates.iter().map(|c| c.look_at(parts, uri.clone()));
-        let answers = join_all(looks).await;
+        // All are asked at once, and answers taken in order, so that no
+        // upstream after the owner is waited for.
+        let mut answers: FuturesOrdered<_> = candidates
+            .into_iter()
+            .map(|upstream| {
+                let uri = uri.clone();
+                async move { (upstream, upstream.look_at(parts, uri).await) }
+            })
+            .collect();
 
-        for (upstream, answer) in candidates.into_iter().zip(answers) {
+        while let Some((upstream, answer)) = answers.next().await {
             let status = answer.status();
             if status.is_success() {
                 let mut owners = self.owners_mut();
@@ -931,47 +938,20 @@ impl Federation {
                 topology.apps().map(|app| app.id().to_owned()).collect()
             }
         };
-        let owners: Option<HashMap<String, Option<Upstream>>> = if entities
-            .iter()
-            .any(|(upstream, _)| upstream.discovered.is_some())
-        {
-            Some(
-                stream::iter(
-                    entities
-                        .iter()
-                        .filter(|(upstream, _)| upstream.discovered.is_some())
-                        .map(|(_, entity)| entity.id.clone())
-                        .collect::<BTreeSet<_>>(),
-                )
-                .map(|id| async move {
-                    let encoded = encode_path_segment(&id);
-                    let owner = match self.find_owner(parts, collection, &encoded).await {
-                        Destination::Upstream(owner) | Destination::Owner(owner, _) => Some(owner),
-                        Destination::Routes | Destination::Answer(_) | Destination::Locks => None,
-                    };
-                    (id, owner)
-                })
-                .buffer_unordered(16)
-                .collect()
-                .await,
-            )
-        } else {
-            None
-        };
+        let owners = self.listed_owners(parts, collection, &entities).await;
         let tags = tags(&api_uri(&parts.extensions));
         let base = server_uri(&parts.extensions);
         with_json(answer, |list: &mut Entities| {
             held.extend(list.items.iter().map(|item| item.id.clone()));
             for (upstream, mut entity) in entities {
-                if owners
-                    .as_ref()
-                    .and_then(|owners| owners.get(&entity.id))
-                    .is_some_and(|owner| {
-                        !owner
-                            .as_ref()
-                            .is_some_and(|owner| Arc::ptr_eq(&owner.identity, &upstream.identity))
-                    })
-                {
+                // Without a known owner, only a configured upstream is
+                // taken at its word.
+                let listed = match owners.get(&entity.id) {
+                    Some(Some(owner)) => Arc::ptr_eq(&owner.identity, &upstream.identity),
+                    Some(None) => upstream.discovered.is_none(),
+                    None => true,
+                };
+                if !listed {
                     continue;
                 }
                 let first = held.insert(entity.id.clone());
@@ -989,6 +969,53 @@ impl Federation {
             }
         })
         .await
+    }
+
+    /// The owners of the ids in `entities` that a discovered upstream lists,
+    /// nothing for one without a known owner. Checking all of them takes at
+    /// most twice the longest discovery timeout; what is not checked by then
+    /// has no known owner either.
+    async fn listed_owners(
+        &self,
+        parts: &Parts,
+        collection: &str,
+        entities: &[(Upstream, EntityReference)],
+    ) -> HashMap<String, Option<Upstream>> {
+        let ids: BTreeSet<_> = entities
+            .iter()
+            .filter(|(upstream, _)| upstream.discovered.is_some())
+            .map(|(_, entity)| entity.id.clone())
+            .collect();
+        let mut owners: HashMap<_, _> = ids.iter().map(|id| (id.clone(), None)).collect();
+        if ids.is_empty() {
+            return owners;
+        }
+        let all = self.all_upstreams();
+        let longest = Self::entity_upstreams(&all, parts)
+            .iter()
+            .map(|upstream| upstream.discovery_timeout)
+            .max()
+            .unwrap_or(DISCOVERY_TIMEOUT);
+        let total = ids.len();
+        let checked: Vec<_> = stream::iter(ids)
+            .map(|id| async move {
+                let encoded = encode_path_segment(&id);
+                let owner = match self.find_owner(parts, collection, &encoded).await {
+                    Destination::Upstream(owner) | Destination::Owner(owner, _) => Some(owner),
+                    Destination::Routes | Destination::Answer(_) | Destination::Locks => None,
+                };
+                (id, owner)
+            })
+            .buffer_unordered(16)
+            .take_until(tokio::time::sleep(longest.saturating_mul(2)))
+            .collect()
+            .await;
+        if checked.len() < total {
+            let unchecked = total.saturating_sub(checked.len());
+            tracing::warn!(target: TARGET, unchecked, "Not all entity owners checked in time");
+        }
+        owners.extend(checked);
+        owners
     }
 
     /// `answer`, the API root, with links to what the upstreams offer next to
