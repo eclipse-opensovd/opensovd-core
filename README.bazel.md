@@ -25,9 +25,9 @@ internal. There are no Bazel test targets. Tests run through Cargo, see the
 - `rules_rust` 0.70.0 as the declared dependency. Builds of this repository
   use a later upstream commit through `git_override`.
 - The Rust version from `rust-toolchain.toml`, edition 2024.
-- Crates from the root Cargo.toml and Cargo.lock through an isolated
-  `crate_universe` extension. There is no separate lockfile and no repin
-  step.
+- Crates from the root Cargo.toml and Cargo.lock through the Core-owned
+  `crate_universe` extension. There is no separate crate-universe lockfile
+  and no repin step; Cargo.lock pins the crate versions.
 
 ## Rust Target Wrappers
 
@@ -65,9 +65,44 @@ change, update its BUILD.bazel.
 ## S-CORE Compatibility
 
 - Bazel compatibility declared as >=8.6.0.
-- `--experimental_isolated_extension_usages` is enabled.
 - The Rust toolchain and the `rules_rust` override apply only to builds of
   this repository; an integrating module brings its own.
-- `rules_rust` releases from 0.72.0 on require a crate_universe lockfile
-  from non-root modules, which this module does not ship. Integrate it with
-  an earlier release.
+- No crate-universe lockfile is shipped. See
+  [Consuming Core from Another Module](#consuming-core-from-another-module).
+
+## Consuming Core from Another Module
+
+`rules_rust` 0.71.1 and later reject a crate universe in a non-root module
+that has no lockfile, and Core ships none. A consuming module fetches Core as
+a source archive and declares the `crate_index` hub itself, pointing at the
+archive's Cargo.lock and its own lockfile:
+
+```starlark
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+http_archive(
+    name = "opensovd_core",
+    integrity = "sha256-...",
+    strip_prefix = "opensovd-core-<commit>",
+    urls = ["https://github.com/eclipse-opensovd/opensovd-core/archive/<commit>.tar.gz"],
+)
+
+# A wrapper .bzl that re-exports rules_rust's crate extension, so this hub
+# stays separate from other crate universes.
+core_crates = use_extension("//bazel/crates:core_extension.bzl", "crate")
+core_crates.from_cargo(
+    name = "crate_index",
+    cargo_lockfile = "@opensovd_core//:Cargo.lock",
+    lockfile = "//bazel/crates:core.lock.json",
+    manifests = ["@opensovd_core//:Cargo.toml"],
+    skip_cargo_lockfile_overwrite = True,
+)
+use_repo(core_crates, "crate_index")
+```
+
+Keep the `from_cargo` settings in sync with this repository's MODULE.bazel
+when bumping the archive. A working example is
+[eclipse-score/diagnostics](https://github.com/eclipse-score/diagnostics):
+[MODULE.bazel](https://github.com/eclipse-score/diagnostics/blob/main/MODULE.bazel)
+and
+[bazel/crates/core_extension.bzl](https://github.com/eclipse-score/diagnostics/blob/main/bazel/crates/core_extension.bzl).
