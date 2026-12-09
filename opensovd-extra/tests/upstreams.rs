@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::{Method, Request, Response};
-use opensovd_extra::{Federation, ForwardRoute, SharedForwardRoute, Upstream};
+use opensovd_extra::{Federation, ForwardRoute, Upstream};
 use opensovd_models::discovery::{Entities, EntityCapabilities, EntityReference};
 use opensovd_models::{ErrorCode, GenericError};
 use opensovd_server::{Server, Topology};
@@ -666,10 +666,10 @@ fn a_route_can_only_have_one_upstream() {
         Topology::default(),
     );
 
-    assert!(matches!(
-        built,
-        Err(SharedForwardRoute(ForwardRoute::Functions))
-    ));
+    assert_eq!(
+        built.err().map(|error| error.route()),
+        Some(ForwardRoute::Functions)
+    );
 }
 
 #[test]
