@@ -12,15 +12,13 @@ use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::{Method, Request, Response};
 use opensovd_extra::{Federation, ForwardRoute, Upstream as ServerUpstream};
+use opensovd_models::UriReference;
 use opensovd_models::discovery::{Entities, EntityCapabilities};
-use opensovd_models::{GenericError, UriReference};
 use opensovd_server::{
     Access, Auth, AuthError, Authenticator, Authorizer, Parts, Principal, Server, Topology,
 };
 use rstest::rstest;
 use serde_json::{Map, Value};
-use tokio::net::TcpListener;
-use tokio::sync::oneshot;
 
 mod common;
 
@@ -172,17 +170,17 @@ impl Authorizer for Authenticated {
     }
 }
 
+/// A server and the upstream it forwards to.
 struct TestServer {
-    addr: std::net::SocketAddr,
+    server: common::TestServer,
     upstream: Upstream,
-    shutdown: Option<oneshot::Sender<()>>,
 }
 
-impl Drop for TestServer {
-    fn drop(&mut self) {
-        if let Some(tx) = self.shutdown.take() {
-            let _ = tx.send(());
-        }
+impl std::ops::Deref for TestServer {
+    type Target = common::TestServer;
+
+    fn deref(&self) -> &common::TestServer {
+        &self.server
     }
 }
 
@@ -206,9 +204,6 @@ async fn start_topology(
     auth: Option<Auth>,
     routes: Option<&[ForwardRoute]>,
 ) -> TestServer {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let (shutdown_tx, shutdown_rx) = oneshot::channel();
     let upstream = Upstream::default();
     let service = match routes {
         Some(routes) => ServerUpstream::new(upstream.service()).routes(routes.iter().copied()),
@@ -217,24 +212,16 @@ async fn start_topology(
 
     let federation = Federation::new(vec![service], topology.clone()).unwrap();
     let mut builder = Server::builder()
-        .listener(listener)
         .base_uri(base)
         .unwrap()
         .topology(topology)
-        .inner_layer(federation.into_layer())
-        .shutdown(async {
-            shutdown_rx.await.ok();
-        });
+        .inner_layer(federation.into_layer());
     if let Some(auth) = auth {
         builder = builder.auth(auth);
     }
-    let server = builder.build().unwrap();
-    tokio::spawn(async move { server.serve().await.unwrap() });
-
     TestServer {
-        addr,
+        server: common::serve(builder).await,
         upstream,
-        shutdown: Some(shutdown_tx),
     }
 }
 
@@ -399,11 +386,6 @@ async fn serves_what_it_holds(#[case] method: Method, #[case] path: &str, #[case
     assert_eq!(reply.status, status, "{method} {path}");
     assert!(reply.headers.get("x-upstream").is_none(), "{method} {path}");
     assert!(server.upstream.seen().is_empty(), "{method} {path}");
-}
-
-fn vendor_code(json: Value) -> Option<String> {
-    let error: GenericError = serde_json::from_value(json).unwrap();
-    error.vendor_code
 }
 
 /// The ids and `href`s of an entity list.
@@ -885,7 +867,10 @@ async fn without_forwarding_the_server_answers_itself() {
     let (status, json) =
         common::send(&server, Method::GET, "/sovd/v1/components/flxc1000/faults").await;
     assert_eq!(status, 404);
-    assert_eq!(vendor_code(json).as_deref(), Some("entity-not-found"));
+    assert_eq!(
+        common::vendor_code(json).as_deref(),
+        Some("entity-not-found")
+    );
 
     for (method, path) in [
         (Method::GET, "/sovd/v1/locks"),
@@ -898,7 +883,7 @@ async fn without_forwarding_the_server_answers_itself() {
     ] {
         let (status, json) = common::send(&server, method.clone(), path).await;
         assert_eq!(status, 404, "{method} {path}");
-        let code = vendor_code(json);
+        let code = common::vendor_code(json);
         assert_eq!(
             code.as_deref(),
             Some("resource-not-found"),

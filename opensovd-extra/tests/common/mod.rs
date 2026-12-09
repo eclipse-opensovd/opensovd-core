@@ -1,7 +1,12 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 Contributors to the Eclipse Foundation
 // SPDX-License-Identifier: Apache-2.0
 
-#![allow(dead_code, clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    dead_code,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "each test crate uses a part of the helpers"
+)]
 
 use std::collections::HashMap;
 
@@ -11,7 +16,8 @@ use hyper::{Method, Request};
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
 use opensovd_core::{Component, Topology};
-use opensovd_server::Server;
+use opensovd_models::{ErrorCode, GenericError};
+use opensovd_server::{Server, ServerBuilder};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 
@@ -75,34 +81,41 @@ impl TestServerBuilder {
     }
 
     pub async fn build(self) -> TestServer {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let (shutdown_tx, shutdown_rx) = oneshot::channel();
-
         let base = self.base.unwrap_or_else(|| "/sovd".to_string());
-
-        let mut builder = Server::builder()
-            .listener(listener)
-            .base_uri(&base)
-            .unwrap()
-            .shutdown(async {
-                shutdown_rx.await.ok();
-            });
-
+        let mut builder = Server::builder().base_uri(&base).unwrap();
         if let Some(topology) = self.topology {
             builder = builder.topology(topology);
         }
-
-        let server = builder.build().unwrap();
-        tokio::spawn(async move {
-            server.serve().await.unwrap();
-        });
-
-        TestServer {
-            addr,
-            shutdown: Some(shutdown_tx),
-        }
+        serve(builder).await
     }
+}
+
+/// Serves `builder` on an ephemeral port of the loopback interface until
+/// the returned server is dropped.
+pub async fn serve(builder: ServerBuilder) -> TestServer {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (shutdown_tx, shutdown_rx) = oneshot::channel();
+    let server = builder
+        .listener(listener)
+        .shutdown(async {
+            shutdown_rx.await.ok();
+        })
+        .build()
+        .unwrap();
+    tokio::spawn(async move { server.serve().await.unwrap() });
+    TestServer {
+        addr,
+        shutdown: Some(shutdown_tx),
+    }
+}
+
+/// The `vendor_code` of an error of the server's own, which is
+/// `vendor-specific` (ISO 17978-3 Table 18).
+pub fn vendor_code(json: serde_json::Value) -> Option<String> {
+    let error: GenericError = serde_json::from_value(json).unwrap();
+    assert_eq!(error.error_code, ErrorCode::VendorSpecific);
+    error.vendor_code
 }
 
 pub fn client<B>() -> HttpClient<B>
