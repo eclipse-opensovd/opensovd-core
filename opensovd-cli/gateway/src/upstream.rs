@@ -5,7 +5,7 @@
 
 use opensovd_extra::{ForwardRoute, Upstream, UpstreamProxy};
 
-use crate::cli::{Endpoint, UpstreamConfig, UpstreamUrl};
+use crate::cli::{Endpoint, UpstreamConfig};
 
 /// The upstreams of `config`. All serve their entities and take part in vehicle
 /// locks. Only the first takes what has a single answer. `/authorize` always
@@ -19,8 +19,7 @@ pub fn configured(config: &UpstreamConfig) -> anyhow::Result<Vec<Upstream>> {
         .upstreams
         .iter()
         .enumerate()
-        .map(|(index, upstream)| {
-            let UpstreamUrl { endpoint } = upstream;
+        .map(|(index, endpoint)| {
             let routes = routes(index == 0);
             tracing::debug!(target: "forwarding", ?routes, "{endpoint}");
             let proxy = match endpoint {

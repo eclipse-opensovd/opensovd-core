@@ -207,7 +207,7 @@ pub struct UpstreamArgs {
 pub struct UpstreamConfig {
     /// The upstreams, in the order of `--upstream-url`, which decides between
     /// equal entity ids and makes the first take what has a single answer.
-    pub upstreams: Vec<UpstreamUrl>,
+    pub upstreams: Vec<Endpoint>,
     /// How long to wait for a connection to an upstream.
     pub connect_timeout: Duration,
     /// How long an upstream gets to answer what the gateway asks to find out
@@ -216,12 +216,6 @@ pub struct UpstreamConfig {
     /// How long an upstream gets for the head of its response to a forwarded
     /// request, none for no limit.
     pub request_timeout: Option<Duration>,
-}
-
-/// An upstream of an [`UpstreamConfig`].
-pub struct UpstreamUrl {
-    /// Where the upstream's API is.
-    pub endpoint: Endpoint,
 }
 
 /// Where an upstream's API is, by how the gateway connects to it.
@@ -266,12 +260,8 @@ impl UpstreamArgs {
                 "--upstream-url {url} is given more than once"
             );
         }
-        let upstreams = urls
-            .into_iter()
-            .map(|url| UpstreamUrl { endpoint: url })
-            .collect::<Vec<_>>();
         Ok(UpstreamConfig {
-            upstreams,
+            upstreams: urls,
             connect_timeout: Duration::from_secs(self.upstream_connect_timeout),
             discovery_timeout: Duration::from_secs(self.upstream_discovery_timeout),
             request_timeout: self.request_timeout(),
