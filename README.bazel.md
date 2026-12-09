@@ -102,11 +102,13 @@ Run the build-stamp regression check from the workspace root with
 For an application with its own in-process providers, the public Rust library
 `@opensovd_core//:opensovd-gateway-lib` exposes the same gateway runner as the
 binary. Construct a topology, parse gateway options with
-`opensovd_gateway::cli::try_parse_from`, and pass both to
-`opensovd_gateway::run`. The runner supports the same `SOVD_*` settings,
-federation, authentication, TLS and mDNS as the binary; it does not initialize
-tracing. Use `run_with_shutdown` to supply a shutdown future. A caller-supplied
-topology cannot be combined with `--mock`.
+`opensovd_gateway::cli::try_parse_from`, and run
+`opensovd_gateway::Gateway::new(options).topology(topology).run()`. The gateway
+supports the same `SOVD_*` settings, federation, authentication, TLS and mDNS as
+the binary; it does not initialize tracing. `Gateway::shutdown` supplies a
+shutdown future and `Gateway::auth` an application's own `Auth`. A supplied
+topology cannot be combined with `--mock`, nor a supplied `Auth` with
+`--auth-jwks`.
 
 The Bazel library enables mDNS as well as the other gateway features. Consumers
 can construct a topology using `@opensovd_core//:opensovd-core`,
