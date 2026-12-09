@@ -384,6 +384,7 @@ fn configure_discovery(
         timeouts: discovery::Timeouts {
             connect: Duration::from_secs(cli.upstream.upstream_connect_timeout),
             discovery: Duration::from_secs(cli.upstream.upstream_discovery_timeout),
+            request: cli.upstream.request_timeout(),
         },
     }))
 }

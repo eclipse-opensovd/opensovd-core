@@ -147,8 +147,7 @@ pub struct UpstreamArgs {
     /// with several upstreams, which of them has an entity. Without an answer
     /// in time, the lists and `/` go on with the others, and the upstream
     /// answers 504 for an entity no upstream before it has, as it may have
-    /// the entity. Other requests have no timeout, as flashing and operations
-    /// may run long.
+    /// the entity. Other requests have --upstream-request-timeout.
     #[arg(
         help_heading = UPSTREAM_HEADING,
         long = "upstream-discovery-timeout",
@@ -157,6 +156,20 @@ pub struct UpstreamArgs {
         default_value_t = 5
     )]
     pub upstream_discovery_timeout: u64,
+
+    /// Timeout for the head of the upstream's response to a forwarded
+    /// request, including sending the request body, 0 for none. Without the
+    /// head in time, the gateway answers 504. A response body that follows,
+    /// such as server-sent events, is not cut by it. Raise it for synchronous
+    /// operations and uploads that take longer.
+    #[arg(
+        help_heading = UPSTREAM_HEADING,
+        long = "upstream-request-timeout",
+        value_name = "SECONDS",
+        env = "SOVD_UPSTREAM_REQUEST_TIMEOUT",
+        default_value_t = 60
+    )]
+    pub upstream_request_timeout: u64,
 
     /// Find further upstream SOVD servers via mDNS (DNS-SD `_sovd._tcp`),
     /// on the interfaces of --mdns-interface, or all but loopback.
@@ -200,6 +213,9 @@ pub struct UpstreamConfig {
     /// How long an upstream gets to answer what the gateway asks to find out
     /// what it has.
     pub discovery_timeout: Duration,
+    /// How long an upstream gets for the head of its response to a forwarded
+    /// request, none for no limit.
+    pub request_timeout: Option<Duration>,
 }
 
 /// An upstream of an [`UpstreamConfig`].
@@ -258,7 +274,15 @@ impl UpstreamArgs {
             upstreams,
             connect_timeout: Duration::from_secs(self.upstream_connect_timeout),
             discovery_timeout: Duration::from_secs(self.upstream_discovery_timeout),
+            request_timeout: self.request_timeout(),
         })
+    }
+
+    /// The timeout of `--upstream-request-timeout`, none for 0.
+    #[must_use]
+    pub fn request_timeout(&self) -> Option<Duration> {
+        (self.upstream_request_timeout != 0)
+            .then(|| Duration::from_secs(self.upstream_request_timeout))
     }
 }
 
@@ -555,6 +579,22 @@ mod tests {
     }
 
     #[test]
+    fn forwarded_requests_time_out_after_a_minute_unless_disabled() {
+        let parse = |args: &[&str]| try_parse_from(["gateway"].iter().chain(args)).unwrap();
+
+        let timeout = parse(&[]).upstream.request_timeout();
+        assert_eq!(timeout, Some(Duration::from_secs(60)));
+        let timeout = parse(&["--upstream-request-timeout", "5"])
+            .upstream
+            .request_timeout();
+        assert_eq!(timeout, Some(Duration::from_secs(5)));
+        let timeout = parse(&["--upstream-request-timeout", "0"])
+            .upstream
+            .request_timeout();
+        assert_eq!(timeout, None);
+    }
+
+    #[test]
     #[cfg(feature = "mdns")]
     fn mdns_upstream_discovery_is_off_by_default() {
         let parse = |args: &[&str]| try_parse_from(["gateway"].iter().chain(args));
@@ -596,6 +636,7 @@ mod tests {
                 upstream_url: urls.iter().map(ToString::to_string).collect(),
                 upstream_connect_timeout: 5,
                 upstream_discovery_timeout: 5,
+                upstream_request_timeout: 60,
                 #[cfg(feature = "mdns")]
                 mdns_discovery: false,
                 #[cfg(feature = "mdns")]

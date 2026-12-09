@@ -50,8 +50,11 @@
 //! gateway behavior: it requires an authority, uses HTTP regardless of the
 //! supplied scheme, ignores the base URI's query, and trims trailing path
 //! slashes. Callers should pass an `http://` base URI without a query.
-//! The timeout covers connection establishment only, not the whole request;
-//! discovery timeouts and forwarding routes are configured on [`crate::Upstream`].
+//! The connect timeout covers connection establishment only. The request
+//! timeout, by default 60 seconds, covers a request until the head of the
+//! response arrives, including sending the request body; a streamed response
+//! body, such as server-sent events, is not cut by it. Discovery timeouts and
+//! forwarding routes are configured on [`crate::Upstream`].
 //! Run the service on a Tokio runtime.
 
 use std::convert::Infallible;
@@ -76,6 +79,10 @@ use crate::federation::strip_hop_by_hop_headers;
 /// the upstream sends it and decoded.
 const JSON_LIMIT: usize = 64 * 1024 * 1024;
 
+/// How long the upstream gets by default to answer a request with the head of
+/// its response.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+
 /// The content codings the proxy decodes: those of RFC 9110 8.4.1 but
 /// `compress`, and Brotli (RFC 7932).
 const DECODED: [&str; 4] = ["gzip", "x-gzip", "deflate", "br"];
@@ -95,6 +102,8 @@ pub struct UpstreamProxy {
     client: Transport,
     /// The largest JSON body read, as sent and decoded.
     json_limit: usize,
+    /// How long the upstream gets to answer with the head of its response.
+    request_timeout: Option<Duration>,
 }
 
 #[derive(Clone)]
@@ -199,6 +208,7 @@ impl UpstreamProxy {
             endpoint: url.to_string(),
             client,
             json_limit: JSON_LIMIT,
+            request_timeout: Some(REQUEST_TIMEOUT),
         })
     }
 
@@ -222,6 +232,7 @@ impl UpstreamProxy {
             endpoint,
             client: Transport::UnixSocket(client),
             json_limit: JSON_LIMIT,
+            request_timeout: Some(REQUEST_TIMEOUT),
         }
     }
 
@@ -231,6 +242,17 @@ impl UpstreamProxy {
     #[must_use]
     pub fn json_limit(mut self, limit: usize) -> Self {
         self.json_limit = limit;
+        self
+    }
+
+    /// Gives the upstream `timeout` to answer a request with the head of its
+    /// response, instead of 60 seconds, or no limit for `None`. The time
+    /// includes sending the request body. Without the head in time, the proxy
+    /// answers 504 with the vendor code `upstream-timeout`; a response body
+    /// that follows the head in time is streamed however long it takes.
+    #[must_use]
+    pub fn request_timeout(mut self, timeout: Option<Duration>) -> Self {
+        self.request_timeout = timeout;
         self
     }
 
@@ -285,7 +307,20 @@ impl UpstreamProxy {
         let accepted = decodable(&parts.headers);
         parts.headers.insert(header::ACCEPT_ENCODING, accepted);
 
-        match self.client.request(Request::from_parts(parts, body)).await {
+        let request = self.client.request(Request::from_parts(parts, body));
+        let answer = match self.request_timeout {
+            Some(timeout) => tokio::time::timeout(timeout, request).await,
+            None => Ok(request.await),
+        };
+        let Ok(answer) = answer else {
+            tracing::warn!(target: "forwarding", upstream = %self.endpoint, "Upstream did not answer in time");
+            return crate::federation::vendor_error(
+                StatusCode::GATEWAY_TIMEOUT,
+                "upstream-timeout",
+                "The upstream did not answer in time",
+            );
+        };
+        match answer {
             Ok(response) => {
                 let (mut parts, body) = response.into_parts();
                 strip_hop_by_hop_headers(&mut parts.headers);
@@ -708,8 +743,8 @@ fn decode(headers: &HeaderMap, body: &[u8], limit: usize) -> Option<bytes::Bytes
     Some(decoded.into())
 }
 
-/// The answer when the upstream cannot be reached: the only one the proxy makes
-/// itself, as a SOVD `GenericError`.
+/// The answer when the upstream cannot be reached or answers what cannot be
+/// read, as a SOVD `GenericError`.
 fn bad_gateway(message: &str) -> Response<Body> {
     crate::federation::vendor_error(StatusCode::BAD_GATEWAY, "upstream-unreachable", message)
 }
@@ -1543,6 +1578,86 @@ mod tests {
         let json: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(json["error_code"], "vendor-specific");
         assert_eq!(json["vendor_code"], "upstream-unreachable");
+    }
+
+    #[tokio::test]
+    async fn an_upstream_without_a_response_head_in_time_answers_gateway_timeout() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        // Accepts and reads, but never answers.
+        let hanging = tokio::spawn(async move {
+            let mut connections = Vec::new();
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                connections.push(stream);
+            }
+        });
+        let url: Uri = format!("http://{addr}/vehicle/v15").parse().unwrap();
+        let proxy = UpstreamProxy::new(&url, Duration::from_secs(1))
+            .unwrap()
+            .request_timeout(Some(Duration::from_millis(100)));
+
+        let response = tokio::time::timeout(
+            Duration::from_secs(5),
+            proxy.into_service().oneshot(request("GET", "/locks", b"")),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let json: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["error_code"], "vendor-specific");
+        assert_eq!(json["vendor_code"], "upstream-timeout");
+        hanging.abort();
+    }
+
+    #[tokio::test]
+    async fn the_request_timeout_ends_with_the_response_head() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let service = hyper::service::service_fn(|_: Request<hyper::body::Incoming>| async {
+            let events = futures::stream::unfold(0, |sent| async move {
+                if sent == 3 {
+                    return None;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                let event = Bytes::from(format!("data: {sent}\n\n"));
+                Some((Ok::<_, Infallible>(http_body::Frame::data(event)), sent + 1))
+            });
+            Ok::<_, Infallible>(
+                Response::builder()
+                    .header("content-type", "text/event-stream")
+                    .body(http_body_util::StreamBody::new(events))
+                    .unwrap(),
+            )
+        });
+        let upstream = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            hyper::server::conn::http1::Builder::new()
+                .serve_connection(hyper_util::rt::TokioIo::new(stream), service)
+                .await
+                .ok();
+        });
+        let url: Uri = format!("http://{addr}/vehicle/v15").parse().unwrap();
+        let proxy = UpstreamProxy::new(&url, Duration::from_secs(1))
+            .unwrap()
+            .request_timeout(Some(Duration::from_millis(150)));
+
+        let response = proxy
+            .into_service()
+            .oneshot(request("GET", "/components/ecu/x-events", b""))
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(
+            body,
+            Bytes::from_static(b"data: 0\n\ndata: 1\n\ndata: 2\n\n")
+        );
+        upstream.abort();
     }
 
     #[test]

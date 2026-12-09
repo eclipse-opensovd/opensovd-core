@@ -36,6 +36,9 @@ pub struct Timeouts {
     /// For what is asked to find out what an upstream has, including its
     /// `/version-info`.
     pub discovery: Duration,
+    /// For the head of the response to a forwarded request, none for no
+    /// limit.
+    pub request: Option<Duration>,
 }
 
 /// Whether an endpoint reaches the gateway's own listener.
@@ -437,7 +440,7 @@ async fn upstream_at(
     let api: Uri = format!("http://{origin}{base}")
         .parse()
         .context("invalid base_uri in /version-info")?;
-    let proxy = UpstreamProxy::new(&api, timeouts.connect)?;
+    let proxy = UpstreamProxy::new(&api, timeouts.connect)?.request_timeout(timeouts.request);
     let upstream = Upstream::new(proxy.into_service()).discovery_timeout(timeouts.discovery);
     Ok((api, upstream))
 }
@@ -575,6 +578,7 @@ mod tests {
             let timeouts = Timeouts {
                 connect: Duration::from_secs(1),
                 discovery: Duration::from_secs(1),
+                request: None,
             };
             let state = State::new(Arc::clone(&federation), Some(own), timeouts, probe, pace);
             let (events, receiver) = mpsc::unbounded_channel();
@@ -708,6 +712,7 @@ mod tests {
             let timeouts = Timeouts {
                 connect: Duration::from_secs(1),
                 discovery: Duration::from_secs(1),
+                request: None,
             };
             let mut state = State::new(
                 Arc::clone(&federation),
@@ -754,6 +759,7 @@ mod tests {
         let timeouts = Timeouts {
             connect: Duration::from_secs(1),
             discovery: Duration::from_secs(1),
+            request: None,
         };
         let mut state = State::new(
             Arc::clone(&federation),
@@ -862,6 +868,7 @@ mod tests {
         let timeouts = Timeouts {
             connect: Duration::from_secs(1),
             discovery: Duration::from_secs(1),
+            request: None,
         };
         let mut found = server(SERVER, 1);
         found.access_url = Some("HTTP://h.local:1/sovd".to_owned());
@@ -911,6 +918,7 @@ mod tests {
         let timeouts = Timeouts {
             connect: Duration::from_secs(1),
             discovery: Duration::from_secs(1),
+            request: None,
         };
         let mut found = at(SERVER, port, "::1");
         found.addresses.push("127.0.0.1".parse().unwrap());
