@@ -325,7 +325,7 @@ impl UpstreamProxy {
                 let (mut parts, body) = response.into_parts();
                 strip_hop_by_hop_headers(&mut parts.headers);
                 let body = Body::new(body);
-                let server = server.as_ref().map(|ServerUri(server)| server.as_str());
+                let server = server.as_ref().map(ServerUri::as_str);
                 self.point_at(server, values, parts, body).await
             }
             Err(error) => {
@@ -1201,7 +1201,7 @@ mod tests {
         let mut request = request("GET", "/components", b"");
         request
             .extensions_mut()
-            .insert(ServerUri("http://gw/sovd/v1".to_owned()));
+            .insert(ServerUri::new("http://gw/sovd/v1"));
         let response = proxy.into_service().oneshot(request).await.unwrap();
         let seen = seen.lock().unwrap().first().cloned().unwrap();
         (response, seen)

@@ -16,7 +16,7 @@ use std::time::Duration;
 use anyhow::Context;
 use http::{Method, Request, Uri};
 use http_body_util::{BodyExt, Limited};
-use opensovd_extra::mdns::{BrowseEvent, Browser, DiscoveredServer};
+use opensovd_extra::{BrowseEvent, Browser, DiscoveredServer};
 use opensovd_extra::{Federation, Upstream, UpstreamProxy};
 use opensovd_server::Body;
 use tokio::sync::Semaphore;

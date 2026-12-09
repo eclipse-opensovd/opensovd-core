@@ -23,7 +23,7 @@
 //!
 //! ```no_run
 //! # async fn run() -> Result<(), opensovd_extra::MdnsError> {
-//! use opensovd_extra::mdns::{BrowseEvent, Browser};
+//! use opensovd_extra::{BrowseEvent, Browser};
 //!
 //! let mut browser = Browser::new(Vec::<String>::new())?;
 //! while let Some(event) = browser.next().await {

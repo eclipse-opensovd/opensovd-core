@@ -14,15 +14,16 @@ pub mod auth;
 pub use auth::{JwtAuthenticator, RegorusAuthorizer};
 
 #[cfg(feature = "federation")]
-pub mod federation;
+mod federation;
 
 #[cfg(feature = "federation")]
 pub use federation::{
-    Federation, FederationLayer, ForwardRoute, ServerUri, SharedForwardRoute, Upstream,
+    Federation, FederationLayer, FederationService, ForwardRoute, ServerUri, SharedForwardRoute,
+    Upstream,
 };
 
 #[cfg(feature = "http-proxy")]
-pub mod http_proxy;
+mod http_proxy;
 
 #[cfg(feature = "http-proxy")]
 pub use http_proxy::UpstreamProxy;
@@ -37,7 +38,9 @@ pub use tls::{ClientAuth, ServerTlsConfig, TlsError};
 pub mod trace;
 
 #[cfg(feature = "mdns")]
-pub mod mdns;
+mod mdns;
 
 #[cfg(feature = "mdns")]
-pub use mdns::{Announcement, BrowseEvent, Browser, DiscoveredServer, MdnsAnnouncer, MdnsError};
+pub use mdns::{
+    Announcement, BrowseEvent, Browser, DiscoveredServer, MdnsAnnouncer, MdnsError, SERVICE_TYPE,
+};

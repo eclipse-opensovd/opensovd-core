@@ -137,7 +137,7 @@ const UPDATES: &str = "updates";
 /// The header of a request that a server sends to an upstream it discovered.
 /// A server does not send a request with it on to the upstreams it
 /// discovered itself, as these may include the sender.
-pub const DISCOVERED_HOP: &str = "x-opensovd-discovered-hop";
+pub(crate) const DISCOVERED_HOP: &str = "x-opensovd-discovered-hop";
 
 /// Headers that apply to a single connection, which must not be forwarded.
 const HOP_BY_HOP: [HeaderName; 8] = [
@@ -214,7 +214,20 @@ const DATA_RESOURCES: [&str; 2] = ["data-categories", "data-groups"];
 /// `http://gateway:7690/sovd/v1`: an extension of forwarded requests, for an
 /// upstream proxy to point links in responses at the server.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ServerUri(pub String);
+pub struct ServerUri(String);
+
+impl ServerUri {
+    /// The server's API at `uri`, such as `http://gateway:7690/sovd/v1`.
+    pub fn new(uri: impl Into<String>) -> Self {
+        Self(uri.into())
+    }
+
+    /// The URI of the server's API.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
 
 /// Requests the server can forward instead of answering them itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -527,7 +540,15 @@ enum Destination {
 /// More than one upstream for a route that has one answer.
 #[derive(Debug, thiserror::Error)]
 #[error("{0:?} can have one upstream only")]
-pub struct SharedForwardRoute(pub ForwardRoute);
+pub struct SharedForwardRoute(ForwardRoute);
+
+impl SharedForwardRoute {
+    /// The route that has more than one upstream.
+    #[must_use]
+    pub fn route(&self) -> ForwardRoute {
+        self.0
+    }
+}
 
 impl Federation {
     /// A federation of `upstreams` next to a server that holds `topology`.
@@ -585,7 +606,7 @@ impl Federation {
     /// upstream, which has to stay the same. An upstream of the same name is
     /// replaced in its place, such as one that moved to another address.
     ///
-    /// Its requests carry the [`DISCOVERED_HOP`] header, and the client's
+    /// Its requests carry the `x-opensovd-discovered-hop` header, and the client's
     /// token only as [`Self::forward_authorization_to_discovered`] allows.
     pub fn add_discovered(&self, name: &str, upstream: Upstream) {
         let upstream = Upstream {
@@ -1345,11 +1366,9 @@ fn json_response(status: StatusCode, body: &impl Serialize) -> Response {
     (status, axum::Json(body)).into_response().map(Body::new)
 }
 
-/// A SOVD `GenericError` with the vendor `code`, as the federation answers
-/// itself, for an [`Upstream`] service that answers for an upstream it cannot
-/// reach as well.
-#[must_use]
-pub fn vendor_error(status: StatusCode, code: &str, message: &str) -> Response {
+/// A SOVD `GenericError` with the vendor `code`, as the federation and the
+/// proxy answer themselves.
+pub(crate) fn vendor_error(status: StatusCode, code: &str, message: &str) -> Response {
     json_response(status, &GenericError::with_vendor_code(code, message))
 }
 
