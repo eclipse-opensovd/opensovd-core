@@ -396,7 +396,8 @@ impl UpstreamProxy {
             let raw = body.get(string.clone())?;
             // A reference shows as it is, or it is escaped.
             if key
-                || !(raw.contains(&b'\\') || matches_ignoring_case(raw, reference).next().is_some())
+                || !(raw.contains(&b'\\')
+                    || raw.windows(reference.len().max(1)).any(|w| w == reference))
             {
                 continue;
             }
@@ -436,8 +437,7 @@ impl UpstreamProxy {
     /// `server`.
     ///
     /// The API path identifies the URLs, not the host: an upstream need not build
-    /// them from the URL it is reached by. It is matched ignoring case, as a
-    /// CDA also spells it `/Vehicle/v15`. Without a path to go by, only URLs
+    /// them from the URL it is reached by. Without a path to go by, only URLs
     /// of the configured host match.
     fn at_server(&self, text: &str, server: &str) -> Option<String> {
         let reference = self.reference()?;
@@ -448,12 +448,12 @@ impl UpstreamProxy {
 
         let mut rewritten = String::new();
         let mut copied = 0;
-        for start in matches_ignoring_case(text.as_bytes(), reference.as_bytes()) {
+        for (start, _) in text.match_indices(reference) {
             let end = start.saturating_add(reference.len());
             let (Some(before), Some(after)) = (text.get(..start), text.get(end..)) else {
                 continue;
             };
-            if start < copied || after.starts_with(is_path_char) {
+            if after.starts_with(is_path_char) {
                 continue;
             }
             let (from, target) = match url_start(before) {
@@ -472,14 +472,6 @@ impl UpstreamProxy {
         rewritten.push_str(text.get(copied..)?);
         Some(rewritten)
     }
-}
-
-/// The offsets of `needle`, an ASCII string, in `text`, ignoring ASCII case.
-fn matches_ignoring_case<'a>(text: &'a [u8], needle: &'a [u8]) -> impl Iterator<Item = usize> + 'a {
-    text.windows(needle.len().max(1))
-        .enumerate()
-        .filter(|(_, window)| window.eq_ignore_ascii_case(needle))
-        .map(|(offset, _)| offset)
 }
 
 /// The strings of the JSON `body`, each as the range from its opening to its
@@ -631,7 +623,7 @@ mod tests {
 
         for (text, expected) in [
             (
-                "http://localhost:20002/Vehicle/v15/components/flxc1000",
+                "http://localhost:20002/vehicle/v15/components/flxc1000",
                 "http://gw:7690/sovd/v1/components/flxc1000",
             ),
             ("https://cda/vehicle/v15", "http://gw:7690/sovd/v1"),
@@ -640,7 +632,7 @@ mod tests {
                 "http://gw:7690/sovd/v1/x?a=1",
             ),
             (
-                r#"{"a":"http://cda/vehicle/v15/x","b":["http://cda/Vehicle/v15/y"]}"#,
+                r#"{"a":"http://cda/vehicle/v15/x","b":["http://cda/vehicle/v15/y"]}"#,
                 r#"{"a":"http://gw:7690/sovd/v1/x","b":["http://gw:7690/sovd/v1/y"]}"#,
             ),
             (
@@ -669,6 +661,8 @@ mod tests {
             "/vehicle/v15_old",
             "http://cda/prefix/vehicle/v15/x",
             "/prefix/vehicle/v15",
+            "http://cda/Vehicle/v15/x",
+            "/VEHICLE/V15/x",
             "not a link",
         ] {
             assert_eq!(proxy.at_server(text, "http://gw/sovd/v1"), None, "{text}");
@@ -1107,7 +1101,7 @@ mod tests {
                 r#"{"z":1, "/vehicle/v15/x":"/sovd/v1/x", "a":[true, null]}"#,
             ),
             (
-                r#"{"m":"say \"http://cda/vehicle/v15/x\"", "k" : "/Vehicle/V15/y"}"#,
+                r#"{"m":"say \"http://cda/vehicle/v15/x\"", "k" : "/vehicle/v15/y"}"#,
                 r#"{"m":"say \"http://gw/sovd/v1/x\"", "k" : "/sovd/v1/y"}"#,
             ),
             // no JSON, as an upstream may answer anyway

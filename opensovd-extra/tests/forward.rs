@@ -70,12 +70,10 @@ fn upstream_list(path: &str, authorization: Option<&str>) -> Option<Response<Ful
         }
         "/components" => {
             br#"{"items":[
-                {"id":"flxc1000","name":"FLXC","href":"http://cda:20002/Vehicle/v15/components/flxc1000"},
-                {"id":"ecu","name":"The CDA's ecu","href":"http://cda:20002/Vehicle/v15/components/ecu"}
+                {"id":"flxc1000","name":"FLXC","href":"http://cda:20002/vehicle/v15/components/flxc1000"},
+                {"id":"ecu","name":"The CDA's ecu","href":"http://cda:20002/vehicle/v15/components/ecu"}
             ],"x-sovd2uds-can-ecus":[]}"#
         }
-        // a resource list, not an entity
-        "/apps" => br#"{"items":[{"name":"sovd2uds","href":"http://cda:20002/vehicle/v15/apps/sovd2uds"}]}"#,
         _ => return None,
     };
     let (status, body) = if authorization == Some("Bearer refused") {
@@ -447,10 +445,6 @@ async fn lists_hold_the_upstreams_entities_next_to_the_own() {
     let seen = seen.first().unwrap();
     assert_eq!(seen.uri, "/components");
     assert_eq!(seen.authorization.as_deref(), Some("Bearer t"));
-
-    let reply = send(&server, Method::GET, "/sovd/v1/apps", None, b"").await;
-    let ids: Vec<_> = entities(&reply).into_iter().map(|(id, _)| id).collect();
-    assert!(!ids.contains(&"sovd2uds".to_owned()), "{ids:?}");
 }
 
 #[rstest]
