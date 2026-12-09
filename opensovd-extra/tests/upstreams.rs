@@ -15,15 +15,14 @@ use http_body_util::{BodyExt, Full};
 use hyper::{Method, Request, Response};
 use opensovd_extra::{Federation, ForwardRoute, Upstream};
 use opensovd_models::discovery::{Entities, EntityCapabilities, EntityReference};
-use opensovd_models::{ErrorCode, GenericError};
 use opensovd_server::{Server, Topology};
 use rstest::rstest;
 use serde::Deserialize;
 use serde_json::{Map, Value};
-use tokio::net::TcpListener;
-use tokio::sync::oneshot;
 
 mod common;
+
+use common::TestServer;
 
 /// A SOVD server with the entities `ids`, which change at runtime, and that
 /// answers every request with `status` if set. It names itself in its answers
@@ -170,40 +169,14 @@ impl Backend {
     }
 }
 
-struct TestServer {
-    addr: std::net::SocketAddr,
-    shutdown: Option<oneshot::Sender<()>>,
-}
-
-impl Drop for TestServer {
-    fn drop(&mut self) {
-        if let Some(tx) = self.shutdown.take() {
-            let _ = tx.send(());
-        }
-    }
-}
-
 async fn start(upstreams: Vec<Upstream>) -> TestServer {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let (shutdown_tx, shutdown_rx) = oneshot::channel();
     let topology = opensovd_mocks::create_mock_topology().await;
-    let server = Server::builder()
-        .listener(listener)
+    let builder = Server::builder()
         .base_uri("/sovd")
         .unwrap()
         .topology(topology.clone())
-        .inner_layer(Federation::new(upstreams, topology).unwrap().into_layer())
-        .shutdown(async {
-            shutdown_rx.await.ok();
-        })
-        .build()
-        .unwrap();
-    tokio::spawn(async move { server.serve().await.unwrap() });
-    TestServer {
-        addr,
-        shutdown: Some(shutdown_tx),
-    }
+        .inner_layer(Federation::new(upstreams, topology).unwrap().into_layer());
+    common::serve(builder).await
 }
 
 /// Two upstreams the way the gateway sets them up: the first takes everything.
@@ -245,14 +218,6 @@ fn backend(json: Value) -> String {
 fn entities(json: Value) -> Vec<EntityReference> {
     let list: Entities = serde_json::from_value(json).unwrap();
     list.items
-}
-
-/// The `vendor_code` of an error of the gateway's own, which is
-/// `vendor-specific` (ISO 17978-3 Table 18).
-fn vendor_code(json: Value) -> Option<String> {
-    let error: GenericError = serde_json::from_value(json).unwrap();
-    assert_eq!(error.error_code, ErrorCode::VendorSpecific);
-    error.vendor_code
 }
 
 async fn get(server: &TestServer, path: &str) -> (u16, String) {
@@ -538,7 +503,10 @@ async fn an_entity_registered_later_is_found() {
 
     let (status, json) = send(&server, Method::GET, "/components/late", b"").await;
     assert_eq!(status, 404);
-    assert_eq!(vendor_code(json).as_deref(), Some("entity-not-found"));
+    assert_eq!(
+        common::vendor_code(json).as_deref(),
+        Some("entity-not-found")
+    );
 
     b.add("late");
 
@@ -757,7 +725,10 @@ async fn an_upstream_that_hangs_answers_for_the_entities_after_it() {
     let (status, json) = send(&server, Method::GET, "/components/flxc1000", b"").await;
 
     assert_eq!(status, 504);
-    assert_eq!(vendor_code(json).as_deref(), Some("upstream-timeout"));
+    assert_eq!(
+        common::vendor_code(json).as_deref(),
+        Some("upstream-timeout")
+    );
     assert_eq!(a.seen(), ["GET /components/flxc1000"]);
 }
 
@@ -775,5 +746,8 @@ async fn an_upstream_that_hangs_answers_for_an_unknown_entity() {
     let (status, json) = send(&server, Method::GET, "/components/unknown", b"").await;
 
     assert_eq!(status, 504);
-    assert_eq!(vendor_code(json).as_deref(), Some("upstream-timeout"));
+    assert_eq!(
+        common::vendor_code(json).as_deref(),
+        Some("upstream-timeout")
+    );
 }

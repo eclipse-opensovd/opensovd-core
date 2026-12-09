@@ -19,10 +19,10 @@ use opensovd_models::{Collection, DateTime, ErrorCode, GenericError};
 use opensovd_server::{Server, Topology};
 use rstest::rstest;
 use serde_json::{Value, json};
-use tokio::net::TcpListener;
-use tokio::sync::oneshot;
 
 mod common;
+
+use common::TestServer;
 
 /// An upstream with locks, each with its own id and owned by the token that
 /// acquired it. It locks one client at a time, renews for the owner, and
@@ -284,43 +284,14 @@ impl Backend {
     }
 }
 
-struct TestServer {
-    addr: std::net::SocketAddr,
-    shutdown: Option<oneshot::Sender<()>>,
-}
-
-impl Drop for TestServer {
-    fn drop(&mut self) {
-        if let Some(tx) = self.shutdown.take() {
-            let _ = tx.send(());
-        }
-    }
-}
-
 async fn start(backends: &[&Backend]) -> TestServer {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let (shutdown_tx, shutdown_rx) = oneshot::channel();
     let upstreams = backends.iter().map(|backend| backend.upstream()).collect();
-    let server = Server::builder()
-        .listener(listener)
-        .base_uri("/sovd")
-        .unwrap()
-        .inner_layer(
-            Federation::new(upstreams, Topology::default())
-                .unwrap()
-                .into_layer(),
-        )
-        .shutdown(async {
-            shutdown_rx.await.ok();
-        })
-        .build()
-        .unwrap();
-    tokio::spawn(async move { server.serve().await.unwrap() });
-    TestServer {
-        addr,
-        shutdown: Some(shutdown_tx),
-    }
+    let builder = Server::builder().base_uri("/sovd").unwrap().inner_layer(
+        Federation::new(upstreams, Topology::default())
+            .unwrap()
+            .into_layer(),
+    );
+    common::serve(builder).await
 }
 
 async fn send(
