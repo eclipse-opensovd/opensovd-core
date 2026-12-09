@@ -14,7 +14,8 @@ bazel build //:opensovd-gateway
 bazel query //...
 ```
 
-`//:opensovd-gateway` is the public target; package-local targets are
+`//:opensovd-gateway` is the gateway binary target. The root package also
+exposes library aliases, described below; other package-local targets are
 internal. There are no Bazel test targets. Tests run through Cargo, see the
 [Testing guide](docs/testing.md).
 
@@ -61,6 +62,24 @@ workspace_rust_binary(
 manifest next to the BUILD.bazel file, so the package has to be a workspace
 member whose Cargo.toml lists those crates. When a crate's dependencies
 change, update its BUILD.bazel.
+
+## Library Targets
+
+The root package exposes the workspace libraries `opensovd-client`,
+`opensovd-core`, `opensovd-extra`, `opensovd-models`, `opensovd-providers` and
+`opensovd-server`, plus shared third-party crates such as `tokio`, `axum` and
+`jsonwebtoken`, as public aliases:
+
+```starlark
+deps = [
+    "@opensovd_core//:opensovd-client",
+    "@opensovd_core//:tokio",
+]
+```
+
+Using the same targets as Core preserves compatible Rust crate identities when
+exchanging types with Core libraries. Consumers must provide compatible Rust
+and C/C++ toolchains.
 
 ## S-CORE Compatibility
 
