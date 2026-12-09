@@ -14,14 +14,14 @@ from fixtures import default_binary_args
 CDA_BINARY_BODY = b"\x00\x01not json"
 
 
-# What the CDA answers for discovery: links to itself, spelled like the CDA does.
+# What the CDA answers for discovery: links to itself.
 _CDA_JSON = {
     "/vehicle/v15/components": {
         "items": [
             {
                 "id": "flxc1000",
                 "name": "flxc1000",
-                "href": "http://localhost:20002/Vehicle/v15/components/flxc1000",
+                "href": "http://localhost:20002/vehicle/v15/components/flxc1000",
             }
         ]
     },

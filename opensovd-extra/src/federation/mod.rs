@@ -54,7 +54,6 @@ use http::header::{
 use http::request::Parts;
 use http::{Extensions, Method, StatusCode, Uri};
 use http_body_util::{BodyExt, Empty, Full, Limited};
-use opensovd_models::Collection;
 use opensovd_models::discovery::{Entities, EntitiesQuery, EntityReference};
 use opensovd_models::error::GenericError;
 use opensovd_server::{Body, Topology, api_request_uri, encode_path_segment};
@@ -739,15 +738,12 @@ impl Federation {
     async fn upstream_entities(&self, parts: &Parts) -> Vec<EntityReference> {
         let lists = self
             .entity_upstreams()
-            .map(|upstream| upstream.discovery::<Collection<Value>>(parts));
+            .map(|upstream| upstream.discovery::<Entities>(parts));
         join_all(lists)
             .await
             .into_iter()
             .flatten()
             .flat_map(|list| list.items)
-            // Not all items are entities: the `sovd2uds` resource list in the
-            // `/apps` of a CDA has no id.
-            .filter_map(|item| serde_json::from_value(item).ok())
             .collect()
     }
 
