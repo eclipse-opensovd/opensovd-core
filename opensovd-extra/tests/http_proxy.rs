@@ -36,7 +36,7 @@ async fn a_public_http_proxy_is_installed_through_federation() {
             let body = request.into_body().collect().await.unwrap().to_bytes();
             assert_eq!(body, Bytes::from_static(b"request body"));
 
-            let json = br#"{ "/vehicle/v15/key":"http:\/\/cda\/vehicle\/v15\/components\/remote", "n":1.10 }"#;
+            let json = br#"{ "/vehicle/v15/key":"/vehicle/v15/x", "data":"/vehicle/v15/y", "href":"http:\/\/cda\/vehicle\/v15\/components\/remote", "n":1.10 }"#;
             let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
             gzip.write_all(json).unwrap();
             let encoded = gzip.finish().unwrap();
@@ -110,7 +110,7 @@ async fn a_public_http_proxy_is_installed_through_federation() {
     assert_eq!(
         body,
         Bytes::from_static(
-            br#"{ "/vehicle/v15/key":"http://gw:7690/sovd/v1/components/remote", "n":1.10 }"#
+            br#"{ "/vehicle/v15/key":"/vehicle/v15/x", "data":"/vehicle/v15/y", "href":"http://gw:7690/sovd/v1/components/remote", "n":1.10 }"#
         )
     );
     gateway_server.abort();

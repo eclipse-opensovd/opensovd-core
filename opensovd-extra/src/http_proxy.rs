@@ -9,11 +9,13 @@
 //! body, streamed. Hop-by-hop headers are dropped, as for any proxy.
 //!
 //! The upstream refers to its own API with absolute URLs, which a client may not
-//! reach and which would bypass the gateway's auth, and with its path in error
-//! messages, which means nothing to a client. These references are the one
-//! thing the proxy changes: in `Location` and in the strings of JSON bodies,
-//! they refer to the gateway. Of a JSON body only these strings change; the
-//! rest, numbers, whitespace and members, stays as the upstream wrote it.
+//! reach and which would bypass the gateway's auth, and with absolute paths,
+//! which mean nothing to a client of the gateway. These links are the one
+//! thing the proxy changes: `Location`, and in JSON bodies the members that
+//! ISO 17978-3 types as `uri-reference`, such as `href`, refer to the gateway
+//! if they start with a URL or the path of the upstream's API. Of a JSON body
+//! only these strings change; the rest, data values, error messages, numbers,
+//! whitespace and keys, stays as the upstream wrote it.
 //!
 //! A JSON body has to be read for that, so the upstream may only compress it
 //! with a content coding the proxy decodes (RFC 9110 8.4): the client's
@@ -274,6 +276,7 @@ impl UpstreamProxy {
             Err(error) => return bad_gateway(&format!("{error:#}")),
         };
         let server = parts.extensions.get::<ServerUri>().cloned();
+        let values = holds_values(parts.uri.path());
         tracing::debug!(target: "forwarding", upstream = %self.endpoint, "{} {target}", parts.method);
         parts.uri = target;
         strip_hop_by_hop_headers(&mut parts.headers);
@@ -288,7 +291,7 @@ impl UpstreamProxy {
                 strip_hop_by_hop_headers(&mut parts.headers);
                 let body = Body::new(body);
                 let server = server.as_ref().map(|ServerUri(server)| server.as_str());
-                self.point_at(server, parts, body).await
+                self.point_at(server, values, parts, body).await
             }
             Err(error) => {
                 tracing::warn!(target: "forwarding", upstream = %self.endpoint, error = %error, "Upstream unreachable");
@@ -298,9 +301,16 @@ impl UpstreamProxy {
     }
 
     /// The response with a JSON body decoded and, for a client of `server`,
-    /// with its references to the upstream referring to `server`. Other bodies
-    /// stay streamed.
-    async fn point_at(&self, server: Option<&str>, mut parts: Parts, body: Body) -> Response<Body> {
+    /// with its links to the upstream referring to `server`, for a body of
+    /// `values` if it answers a request for data values. Other bodies stay
+    /// streamed.
+    async fn point_at(
+        &self,
+        server: Option<&str>,
+        values: bool,
+        mut parts: Parts,
+        body: Body,
+    ) -> Response<Body> {
         let location = parts
             .headers
             .get(header::LOCATION)
@@ -331,7 +341,7 @@ impl UpstreamProxy {
         let server = server.map(str::to_owned);
         let length = body.len();
         let readable = tokio::task::spawn_blocking(move || {
-            proxy.for_client(&headers, encoded, body, server.as_deref())
+            proxy.for_client(&headers, encoded, body, server.as_deref(), values)
         })
         .await;
         let body = match readable {
@@ -357,14 +367,16 @@ impl UpstreamProxy {
     }
 
     /// The JSON `body` of a response with `headers`, decoded if it is
-    /// `encoded`, and for a client of `server` with its references to the
-    /// upstream referring to `server`; nothing if it does not decode.
+    /// `encoded`, and for a client of `server` with its links to the
+    /// upstream referring to `server`, for a body of `values` if it answers
+    /// a request for data values; nothing if it does not decode.
     fn for_client(
         &self,
         headers: &HeaderMap,
         encoded: bool,
         body: bytes::Bytes,
         server: Option<&str>,
+        values: bool,
     ) -> Option<bytes::Bytes> {
         // A body of HEAD or 304 is empty whatever its coding says.
         let body = if encoded && !body.is_empty() {
@@ -372,43 +384,41 @@ impl UpstreamProxy {
         } else {
             body
         };
-        let rewritten = server.and_then(|server| self.json_at_server(&body, server));
+        let rewritten = server.and_then(|server| self.json_at_server(&body, server, values));
         Some(rewritten.unwrap_or(body))
     }
 
-    /// The JSON `body` with what refers to the upstream's API in its strings
-    /// referring to `server`, or nothing if there is no such reference. Only
-    /// these strings change: they are matched decoded, so that escapes such as
-    /// `\/` do not hide a reference, and written anew. Everything else stays as
-    /// the upstream wrote it. Object keys are names, no references, and stay. A
-    /// body that is no JSON is matched as text.
-    fn json_at_server(&self, body: &[u8], server: &str) -> Option<bytes::Bytes> {
+    /// The JSON `body` with its links to the upstream's API referring to
+    /// `server`, or nothing if there is no such link. The links are the
+    /// strings [`link_strings`] finds, for a body of `values` if it answers
+    /// a request for data values. They are matched decoded, so that escapes
+    /// such as `\/` do not hide a reference, and written anew. Everything else
+    /// stays as the upstream wrote it, also a body that is no JSON, as without
+    /// its members nothing tells a link from data.
+    fn json_at_server(&self, body: &[u8], server: &str, values: bool) -> Option<bytes::Bytes> {
         // Checked without building it, so that the strings found below are
         // those of JSON.
-        if serde_json::from_slice::<serde::de::IgnoredAny>(body).is_err() {
-            let text = std::str::from_utf8(body).ok()?;
-            return self.at_server(text, server).map(bytes::Bytes::from);
-        }
+        serde_json::from_slice::<serde::de::IgnoredAny>(body).ok()?;
         let reference = self.reference()?.as_bytes();
         let mut rewritten = Vec::new();
         let mut copied = 0;
-        for (string, key) in json_strings(body) {
+        for string in link_strings(body, values) {
             let raw = body.get(string.clone())?;
             // A reference shows as it is, or it is escaped.
-            if key
-                || !(raw.contains(&b'\\')
-                    || raw.windows(reference.len().max(1)).any(|w| w == reference))
-            {
+            let shows = raw
+                .windows(reference.len().max(1))
+                .any(|window| window == reference);
+            if !shows && !raw.contains(&b'\\') {
                 continue;
             }
-            let Some(text) = serde_json::from_slice::<String>(raw)
+            let Some(link) = serde_json::from_slice::<String>(raw)
                 .ok()
-                .and_then(|text| self.at_server(&text, server))
+                .and_then(|link| self.at_server(&link, server))
             else {
                 continue;
             };
             rewritten.extend_from_slice(body.get(copied..string.start)?);
-            rewritten.extend(serde_json::to_vec(&text).ok()?);
+            rewritten.extend(serde_json::to_vec(&link).ok()?);
             copied = string.end;
         }
         if copied == 0 {
@@ -431,96 +441,200 @@ impl UpstreamProxy {
         }
     }
 
-    /// `text` with what refers to the upstream's API referring to `server`, or
-    /// nothing if there is no such reference: URLs of the API become URLs of
-    /// `server`, and its path alone, as in error messages, the path of
-    /// `server`.
+    /// `link`, a URI reference of the upstream, referring to `server`, or
+    /// nothing if it does not refer to the upstream's API: a URL of the API
+    /// becomes a URL of `server`, and an absolute path of the API the path
+    /// of `server`. Only the start of `link` counts, as elsewhere, such as
+    /// in its query, the API's path is data.
     ///
     /// The API path identifies the URLs, not the host: an upstream need not build
     /// them from the URL it is reached by. Without a path to go by, only URLs
     /// of the configured host match.
-    fn at_server(&self, text: &str, server: &str) -> Option<String> {
+    fn at_server(&self, link: &str, server: &str) -> Option<String> {
         let reference = self.reference()?;
-        let server_path = server
-            .split_once("://")
-            .and_then(|(_, rest)| rest.find('/').and_then(|path| rest.get(path..)))
-            .unwrap_or_default();
-
-        let mut rewritten = String::new();
-        let mut copied = 0;
-        for (start, _) in text.match_indices(reference) {
-            let end = start.saturating_add(reference.len());
-            let (Some(before), Some(after)) = (text.get(..start), text.get(end..)) else {
-                continue;
-            };
-            if after.starts_with(is_path_char) {
-                continue;
+        // A path may hold `://` in its query.
+        let url = link.split_once("://").filter(|_| !link.starts_with('/'));
+        let (target, rest) = match url {
+            Some((scheme, _)) if scheme != "http" && scheme != "https" => return None,
+            Some((_, rest)) if self.base.is_empty() => (server, rest.strip_prefix(reference)?),
+            Some((_, rest)) => {
+                let (host, path) = rest.split_at_checked(rest.find(['/', '?', '#'])?)?;
+                if host.is_empty() || !host.chars().all(is_host_char) {
+                    return None;
+                }
+                (server, path.strip_prefix(reference)?)
             }
-            let (from, target) = match url_start(before) {
-                Some(url) => (url, server),
-                None if self.base.is_empty() => continue,
-                None if before.ends_with(|c| is_path_char(c) || c == '/') => continue,
-                None => (start, server_path),
-            };
-            rewritten.push_str(text.get(copied..from)?);
-            rewritten.push_str(target);
-            copied = end;
-        }
-        if copied == 0 {
-            return None;
-        }
-        rewritten.push_str(text.get(copied..)?);
-        Some(rewritten)
-    }
-}
-
-/// The strings of the JSON `body`, each as the range from its opening to its
-/// closing quote, and whether it is the key of a member. Outside a string, a
-/// quote of JSON starts one.
-fn json_strings(body: &[u8]) -> Vec<(Range<usize>, bool)> {
-    let mut strings = Vec::new();
-    let mut bytes = body.iter().enumerate();
-    while let Some((start, _)) = bytes.find(|(_, byte)| **byte == b'"') {
-        let mut escaped = false;
-        let closing = bytes.find(|(_, byte)| {
-            let closes = !escaped && **byte == b'"';
-            escaped = !escaped && **byte == b'\\';
-            closes
-        });
-        let Some((last, _)) = closing else {
-            break;
+            None if self.base.is_empty() => return None,
+            None => (server_path(server), link.strip_prefix(reference)?),
         };
-        let end = last.saturating_add(1);
-        let key = body
-            .get(end..)
-            .unwrap_or_default()
-            .iter()
-            .find(|byte| !byte.is_ascii_whitespace())
-            == Some(&b':');
-        strings.push((start..end, key));
+        (rest.is_empty() || rest.starts_with(['/', '?', '#'])).then(|| format!("{target}{rest}"))
     }
-    strings
 }
 
-/// Whether `c` continues a path segment, so that `/vehicle/v150` is not
-/// `/vehicle/v15`.
-fn is_path_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '-' || c == '_'
+/// The members whose value ISO 17978-3 types as `string:uri-reference` or
+/// `string[]:uri-reference`: the links of a JSON body, and all the proxy
+/// rewrites in it.
+const LINKS: [&str; 52] = [
+    "added_components",
+    "affected_components",
+    "apps",
+    "areas",
+    "base_uri",
+    "belongs-to",
+    "bulk-data",
+    "cached-data",
+    "client-defined-resources",
+    "communication-logs",
+    "component",
+    "components",
+    "config",
+    "configurations",
+    "contains",
+    "cyclic-subscriptions",
+    "data",
+    "data-lists",
+    "depends-on",
+    "entity",
+    "entries",
+    "event_source",
+    "faults",
+    "force-restart",
+    "force-shutdown",
+    "functions",
+    "hosts",
+    "href",
+    "is-located-on",
+    "learned-data",
+    "locks",
+    "log",
+    "logs",
+    "modes",
+    "observed_resource",
+    "operations",
+    "related-apps",
+    "related-components",
+    "removed_components",
+    "resource",
+    "restart",
+    "scripts",
+    "shutdown",
+    "source",
+    "start",
+    "status",
+    "subareas",
+    "subcomponents",
+    "subscription",
+    "triggers",
+    "updated_components",
+    "updates",
+];
+
+/// The member of a `ReadValue` (ISO 17978-3 Table 85) that holds the value,
+/// and of the capabilities of an entity (Table 53) the link to its data.
+const DATA: &str = "data";
+
+/// The resource collections whose resources answer with a `ReadValue`.
+const VALUE_COLLECTIONS: [&str; 3] = ["data", "data-lists", "configurations"];
+
+/// Whether the response to a request for `path`, relative to the API
+/// version, holds data values: whether a collection of
+/// [`VALUE_COLLECTIONS`] is on the path, where collections and ids take
+/// turns, such as `/components/ecu/data/vin`.
+fn holds_values(path: &str) -> bool {
+    path.trim_start_matches('/')
+        .split('/')
+        .step_by(2)
+        .any(|collection| VALUE_COLLECTIONS.contains(&collection))
 }
 
-/// Where the `http` URL starts whose scheme and host `before` ends with.
-fn url_start(before: &str) -> Option<usize> {
-    let (scheme, host) = before.rsplit_once("://")?;
-    if !host
-        .chars()
-        .all(|c| is_path_char(c) || matches!(c, '.' | ':' | '[' | ']'))
-    {
-        return None;
+/// The path of `server`, such as `/sovd/v1` of `http://gw/sovd/v1`.
+fn server_path(server: &str) -> &str {
+    server
+        .split_once("://")
+        .and_then(|(_, rest)| rest.find('/').and_then(|path| rest.get(path..)))
+        .unwrap_or_default()
+}
+
+/// A JSON object or array the scan of [`link_strings`] is in.
+enum Container {
+    /// An object, with the key of the member it is at, if decoded.
+    Object { key: Option<String>, data: bool },
+    /// An array, which holds links if it is the value of a link member.
+    Array { links: bool, data: bool },
+}
+
+/// The links of the JSON `body`, each as the range of the string from its
+/// opening to its closing quote: the string values of the [`LINKS`]
+/// members, and the strings of an array that is the value of one. What an
+/// object or array of [`DATA`] holds is a data value, and so is the string
+/// of [`DATA`] in a body of `values`, a `ReadValue`: no links.
+fn link_strings(body: &[u8], values: bool) -> Vec<Range<usize>> {
+    let mut links = Vec::new();
+    let mut containers: Vec<Container> = Vec::new();
+    let mut at_key = false;
+    let mut bytes = body.iter().enumerate();
+    while let Some((start, byte)) = bytes.next() {
+        match byte {
+            b'"' => {
+                let mut escaped = false;
+                let closing = bytes.find(|(_, byte)| {
+                    let closes = !escaped && **byte == b'"';
+                    escaped = !escaped && **byte == b'\\';
+                    closes
+                });
+                let Some((last, _)) = closing else {
+                    break;
+                };
+                let string = start..last.saturating_add(1);
+                match containers.last_mut() {
+                    Some(Container::Object { key, .. }) if at_key => {
+                        *key = body
+                            .get(string)
+                            .and_then(|raw| serde_json::from_slice(raw).ok());
+                    }
+                    Some(Container::Object {
+                        key: Some(key),
+                        data: false,
+                    }) if LINKS.contains(&key.as_str()) && !(values && key == DATA) => {
+                        links.push(string);
+                    }
+                    Some(Container::Array {
+                        links: true,
+                        data: false,
+                    }) => links.push(string),
+                    _ => {}
+                }
+            }
+            b'{' | b'[' => {
+                let (key, data) = match containers.last() {
+                    Some(Container::Object { key, data }) => (key.as_deref(), *data),
+                    Some(Container::Array { data, .. }) => (None, *data),
+                    None => (None, false),
+                };
+                let data = data || key == Some(DATA);
+                let container = if *byte == b'{' {
+                    at_key = true;
+                    Container::Object { key: None, data }
+                } else {
+                    let links = key.is_some_and(|key| LINKS.contains(&key));
+                    Container::Array { links, data }
+                };
+                containers.push(container);
+            }
+            b'}' | b']' => {
+                containers.pop();
+            }
+            b',' => at_key = matches!(containers.last(), Some(Container::Object { .. })),
+            b':' => at_key = false,
+            _ => {}
+        }
     }
-    ["https", "http"]
-        .iter()
-        .find_map(|name| scheme.strip_suffix(name))
-        .map(str::len)
+    links
+}
+
+/// Whether `c` may be part of the host and port of a URL.
+fn is_host_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':' | '[' | ']')
 }
 
 /// Whether `headers` announce a JSON body.
@@ -617,11 +731,11 @@ mod tests {
     }
 
     #[test]
-    fn references_to_the_cda_refer_to_the_gateway() {
+    fn links_to_the_cda_refer_to_the_gateway() {
         let proxy = proxy("http://cda:20002/vehicle/v15");
-        let at_server = |text| proxy.at_server(text, "http://gw:7690/sovd/v1");
+        let at_server = |link| proxy.at_server(link, "http://gw:7690/sovd/v1");
 
-        for (text, expected) in [
+        for (link, expected) in [
             (
                 "http://localhost:20002/vehicle/v15/components/flxc1000",
                 "http://gw:7690/sovd/v1/components/flxc1000",
@@ -631,21 +745,16 @@ mod tests {
                 "http://[::1]:20002/vehicle/v15/x?a=1",
                 "http://gw:7690/sovd/v1/x?a=1",
             ),
+            ("/vehicle/v15/x-vendor", "/sovd/v1/x-vendor"),
+            ("/vehicle/v15?x=1", "/sovd/v1?x=1"),
+            ("/vehicle/v15#x", "/sovd/v1#x"),
             (
-                r#"{"a":"http://cda/vehicle/v15/x","b":["http://cda/vehicle/v15/y"]}"#,
-                r#"{"a":"http://gw:7690/sovd/v1/x","b":["http://gw:7690/sovd/v1/y"]}"#,
+                "/vehicle/v15/x?next=http://cda/vehicle/v15/y",
+                "/sovd/v1/x?next=http://cda/vehicle/v15/y",
             ),
-            (
-                r#"{"message":"Resource not found: /vehicle/v15/x-vendor"}"#,
-                r#"{"message":"Resource not found: /sovd/v1/x-vendor"}"#,
-            ),
-            (
-                "Resource not found: /vehicle/v15.",
-                "Resource not found: /sovd/v1.",
-            ),
-            ("ä /vehicle/v15 ü", "ä /sovd/v1 ü"),
+            ("/vehicle/v15", "/sovd/v1"),
         ] {
-            assert_eq!(at_server(text).as_deref(), Some(expected), "{text}");
+            assert_eq!(at_server(link).as_deref(), Some(expected), "{link}");
         }
     }
 
@@ -659,10 +768,16 @@ mod tests {
             "http://cda/vehicle/v150/x",
             "/vehicle/v15-old",
             "/vehicle/v15_old",
+            "/vehicle/v15.",
             "http://cda/prefix/vehicle/v15/x",
             "/prefix/vehicle/v15",
             "http://cda/Vehicle/v15/x",
             "/VEHICLE/V15/x",
+            "ftp://cda/vehicle/v15/x",
+            "http:///vehicle/v15/x",
+            "vehicle/v15/x",
+            "Resource not found: /vehicle/v15/x",
+            "/x?next=/vehicle/v15/y",
             "not a link",
         ] {
             assert_eq!(proxy.at_server(text, "http://gw/sovd/v1"), None, "{text}");
@@ -670,7 +785,7 @@ mod tests {
     }
 
     #[test]
-    fn without_a_path_only_urls_of_the_host_are_references() {
+    fn without_a_path_only_urls_of_the_host_are_links() {
         let proxy = proxy("http://cda:20002");
         let server = "http://gw/sovd/v1";
 
@@ -678,7 +793,13 @@ mod tests {
             proxy.at_server("http://cda:20002/x", server).as_deref(),
             Some("http://gw/sovd/v1/x")
         );
+        assert_eq!(
+            proxy.at_server("http://cda:20002", server).as_deref(),
+            Some("http://gw/sovd/v1")
+        );
+        assert_eq!(proxy.at_server("http://cda:200021/x", server), None);
         assert_eq!(proxy.at_server("http://example.org/x", server), None);
+        assert_eq!(proxy.at_server("/x", server), None);
         assert_eq!(proxy.at_server("cda:20002 is down", server), None);
     }
 
@@ -853,7 +974,8 @@ mod tests {
         assert_eq!(
             proxy.json_at_server(
                 br#"{"href":"http://localhost/x"}"#,
-                "http://gateway/sovd/v1"
+                "http://gateway/sovd/v1",
+                false
             ),
             None
         );
@@ -878,7 +1000,7 @@ mod tests {
         let (parts, body) = unreadable_json();
         assert_eq!(
             socket
-                .point_at(Some("http://gateway/sovd/v1"), parts, body)
+                .point_at(Some("http://gateway/sovd/v1"), false, parts, body)
                 .await
                 .status(),
             200
@@ -886,7 +1008,7 @@ mod tests {
         let (parts, body) = unreadable_json();
         assert_eq!(
             proxy("http://cda:20002/vehicle/v15")
-                .point_at(Some("http://gateway/sovd/v1"), parts, body)
+                .point_at(Some("http://gateway/sovd/v1"), false, parts, body)
                 .await
                 .status(),
             502
@@ -1071,11 +1193,11 @@ mod tests {
     }
 
     #[test]
-    fn references_in_json_strings_are_matched_decoded() {
+    fn links_in_json_are_matched_decoded() {
         let proxy = proxy("http://cda:20002/vehicle/v15");
         let at_server = |json: &str| {
             proxy
-                .json_at_server(json.as_bytes(), "http://gw/sovd/v1")
+                .json_at_server(json.as_bytes(), "http://gw/sovd/v1", false)
                 .map(|body| String::from_utf8(body.to_vec()).unwrap())
         };
 
@@ -1089,31 +1211,98 @@ mod tests {
                 r#"{"href":"http://gw/sovd/v1/x"}"#,
             ),
             (
-                r#"{"\u002fvehicle\u002fv15\u002fx":"\/vehicle\/v15\/x"}"#,
-                r#"{"\u002fvehicle\u002fv15\u002fx":"/sovd/v1/x"}"#,
+                r#"{"\u0068ref":"\/vehicle\/v15\/x"}"#,
+                r#"{"\u0068ref":"/sovd/v1/x"}"#,
             ),
             (
-                r#"{"href":"http://cda/vehicle/v15/x"}"#,
-                r#"{"href":"http://gw/sovd/v1/x"}"#,
+                r#"{"z":1, "/vehicle/v15/x":"/vehicle/v15/x", "data" : "/vehicle/v15/data"}"#,
+                r#"{"z":1, "/vehicle/v15/x":"/vehicle/v15/x", "data" : "/sovd/v1/data"}"#,
             ),
             (
-                r#"{"z":1, "/vehicle/v15/x":"/vehicle/v15/x", "a":[true, null]}"#,
-                r#"{"z":1, "/vehicle/v15/x":"/sovd/v1/x", "a":[true, null]}"#,
+                r#"{"message":"say \"http://cda/vehicle/v15/x\"", "href":"/vehicle/v15/y"}"#,
+                r#"{"message":"say \"http://cda/vehicle/v15/x\"", "href":"/sovd/v1/y"}"#,
             ),
             (
-                r#"{"m":"say \"http://cda/vehicle/v15/x\"", "k" : "/vehicle/v15/y"}"#,
-                r#"{"m":"say \"http://gw/sovd/v1/x\"", "k" : "/sovd/v1/y"}"#,
+                r#"{"items":[{"id":"x","href":"/vehicle/v15/x"}],"faults":"/vehicle/v15/f"}"#,
+                r#"{"items":[{"id":"x","href":"/sovd/v1/x"}],"faults":"/sovd/v1/f"}"#,
             ),
-            // no JSON, as an upstream may answer anyway
             (
-                r#"{"href":"http://cda/vehicle/v15/x""#,
-                r#"{"href":"http://gw/sovd/v1/x""#,
+                r#"{"status":"ready","start":["/vehicle/v15/s", 1, "/other"]}"#,
+                r#"{"status":"ready","start":["/sovd/v1/s", 1, "/other"]}"#,
             ),
         ] {
             assert_eq!(at_server(json).as_deref(), Some(expected), "{json}");
         }
-        // without a reference, the body stays as the upstream wrote it
-        assert_eq!(at_server(r#"{ "a" : 1.10, "/vehicle/v15" : 1 }"#), None);
+        for json in [
+            r#"{ "a" : 1.10, "/vehicle/v15" : 1 }"#,
+            // no JSON, as an upstream may answer anyway, has no members
+            r#"{"href":"http://cda/vehicle/v15/x""#,
+            "\"/vehicle/v15/x\"",
+            r#"["/vehicle/v15/x"]"#,
+        ] {
+            assert_eq!(at_server(json), None, "{json}");
+        }
+    }
+
+    #[test]
+    fn data_values_stay_as_the_upstream_wrote_them() {
+        let proxy = proxy("http://cda:20002/vehicle/v15");
+        let server = "http://gw/sovd/v1";
+
+        for json in [
+            r#"{"id":"path","data":{"href":"/vehicle/v15/x","v":["/vehicle/v15/y"]}}"#,
+            r#"{"id":"paths","data":["/vehicle/v15/x"]}"#,
+            r#"{"id":"text","data":"see /vehicle/v15/x"}"#,
+            r#"{"id":"vin","value":"http://cda/vehicle/v15/x","name":"/vehicle/v15"}"#,
+            r#"{"parameters":{"href":"x","target":"/vehicle/v15/x"}}"#,
+            r#"{"error_code":"vendor-specific","message":"Not found: /vehicle/v15/x"}"#,
+        ] {
+            assert_eq!(
+                proxy.json_at_server(json.as_bytes(), server, false),
+                None,
+                "{json}"
+            );
+            assert_eq!(
+                proxy.json_at_server(json.as_bytes(), server, true),
+                None,
+                "{json}"
+            );
+        }
+
+        // A data value is a string of `data` too, but only where it is one.
+        let read_value = r#"{"id":"link","data":"/vehicle/v15/x"}"#;
+        assert_eq!(
+            proxy.json_at_server(read_value.as_bytes(), server, true),
+            None
+        );
+        assert_eq!(
+            proxy
+                .json_at_server(read_value.as_bytes(), server, false)
+                .as_deref(),
+            Some(&br#"{"id":"link","data":"/sovd/v1/x"}"#[..])
+        );
+    }
+
+    #[test]
+    fn data_values_answer_requests_below_their_collections() {
+        for path in [
+            "/data/vin",
+            "/components/ecu/data/vin",
+            "/components/ecu/data-lists/l",
+            "/apps/a/configurations/c",
+            "/areas/a/subareas/b/data/x",
+        ] {
+            assert!(holds_values(path), "{path}");
+        }
+        for path in [
+            "/",
+            "/components/ecu",
+            "/components/data",
+            "/components/data/faults",
+            "/apps/a/operations/data",
+        ] {
+            assert!(!holds_values(path), "{path}");
+        }
     }
 
     #[test]
@@ -1143,38 +1332,26 @@ mod tests {
             r#" "href":"/sovd/v1/x", "href":"/sovd/v1/y", "s":"\u00e9" }"#,
         );
 
-        let rewritten = proxy.json_at_server(json.as_bytes(), "http://gw/sovd/v1");
+        let rewritten = proxy.json_at_server(json.as_bytes(), "http://gw/sovd/v1", false);
 
         assert_eq!(rewritten.as_deref(), Some(expected.as_bytes()));
     }
 
     #[test]
-    fn finds_the_strings_of_json_and_their_keys() {
-        let json = br#"{"a" : "x\"y", "b":["c\\"], "d":{"e":"f"}}"#;
+    fn finds_the_links_of_json() {
+        let json = concat!(
+            r#"{"a" : "x\"y", "href":"h\\", "start":["s", {"href":"t"}, ["u"]],"#,
+            r#" "d":{"entity":"e", "x":"f"}, "data":{"href":"g"}, "items":[{"data":"i"}]}"#,
+        );
 
-        let strings: Vec<_> = json_strings(json)
+        let links: Vec<_> = link_strings(json.as_bytes(), false)
             .into_iter()
-            .map(|(range, key)| {
-                (
-                    String::from_utf8(json.get(range).unwrap().to_vec()).unwrap(),
-                    key,
-                )
-            })
+            .map(|range| json.get(range).unwrap())
             .collect();
 
-        let expected = [
-            (r#""a""#, true),
-            (r#""x\"y""#, false),
-            (r#""b""#, true),
-            (r#""c\\""#, false),
-            (r#""d""#, true),
-            (r#""e""#, true),
-            (r#""f""#, false),
-        ];
-        assert_eq!(
-            strings,
-            expected.map(|(text, key)| (text.to_owned(), key)).to_vec()
-        );
+        assert_eq!(links, [r#""h\\""#, r#""s""#, r#""t""#, r#""e""#, r#""i""#]);
+        let values = link_strings(json.as_bytes(), true).len();
+        assert_eq!(values, 4);
     }
 
     #[tokio::test]
@@ -1212,7 +1389,7 @@ mod tests {
         // The body has not produced a frame yet, but the headers must be ready.
         let response = tokio::time::timeout(
             Duration::from_secs(1),
-            proxy.point_at(Some("http://gw/sovd/v1"), parts, body),
+            proxy.point_at(Some("http://gw/sovd/v1"), false, parts, body),
         )
         .await
         .unwrap();
@@ -1237,7 +1414,9 @@ mod tests {
                 .body(Body::new(Full::new(Bytes::new())))
                 .unwrap();
             let (parts, body) = response.into_parts();
-            let response = proxy.point_at(Some("http://gw/sovd/v1"), parts, body).await;
+            let response = proxy
+                .point_at(Some("http://gw/sovd/v1"), false, parts, body)
+                .await;
 
             assert_eq!(response.status(), status);
             assert_eq!(response.headers()["content-encoding"], "gzip");
@@ -1304,7 +1483,9 @@ mod tests {
             .unwrap();
         let (parts, body) = response.into_parts();
 
-        let response = proxy.point_at(Some("http://gw/sovd/v1"), parts, body).await;
+        let response = proxy
+            .point_at(Some("http://gw/sovd/v1"), false, parts, body)
+            .await;
 
         assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
     }
@@ -1323,7 +1504,7 @@ mod tests {
                 .unwrap();
             let (parts, body) = response.into_parts();
 
-            let response = proxy.point_at(None, parts, body).await;
+            let response = proxy.point_at(None, false, parts, body).await;
 
             assert_eq!(response.status(), StatusCode::BAD_GATEWAY, "{limit}");
         }

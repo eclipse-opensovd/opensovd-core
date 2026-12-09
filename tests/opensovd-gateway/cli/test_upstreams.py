@@ -40,7 +40,7 @@ def _mock_upstream(name: str, ecu: str):
                 expiration = {"first": "2030-01-01T00:00:10Z", "second": "2030-01-01T00:00:05Z"}
                 status, body = 200, {"owned": True, "lock_expiration": expiration[name]}
             elif self.path.startswith(f"/api/components/{ecu}"):
-                status, body = 200, {"backend": name, "self": base}
+                status, body = 200, {"backend": name, "href": base}
             else:
                 status, body = 404, {"message": f"Not found: {self.path}"}
             payload = json.dumps(body).encode()
@@ -102,7 +102,7 @@ def test_a_write_reaches_the_owner_of_the_entity_only(client, upstreams):
 
     assert response.status_code == 200
     assert response.json()["backend"] == "second"
-    assert response.json()["self"] == f"{client.base_url}/v1/components/hovr4000"
+    assert response.json()["href"] == f"{client.base_url}/v1/components/hovr4000"
     assert not any(method == "PUT" for method, _ in first)
     assert ("PUT", "/api/components/hovr4000/modes/session") in second
 
