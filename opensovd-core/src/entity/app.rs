@@ -10,6 +10,7 @@ use std::sync::Arc;
 use crate::bulkdata::BulkDataProvider;
 use crate::data::DataProvider;
 use crate::entity::EntityRef;
+use crate::faults::FaultProvider;
 use crate::log::LogProvider;
 use crate::updates::FromRequest;
 use crate::{ToModel, UpdateDescriptor, UpdateProvider, Updates};
@@ -23,6 +24,7 @@ pub struct App {
     tags: Vec<String>,
     translation_id: Option<String>,
     data_provider: Option<Box<dyn DataProvider>>,
+    fault_provider: Option<Arc<dyn FaultProvider>>,
     bulkdata_provider: Option<Arc<dyn BulkDataProvider>>,
     log_provider: Option<Arc<dyn LogProvider>>,
     update_provider: Option<Updates>,
@@ -39,6 +41,10 @@ impl fmt::Debug for App {
             .field("tags", &self.tags)
             .field("translation_id", &self.translation_id)
             .field("data_provider", &self.data_provider.as_ref().map(|_| "..."))
+            .field(
+                "fault_provider",
+                &self.fault_provider.as_ref().map(|_| "..."),
+            )
             .field(
                 "bulkdata_provider",
                 &self.bulkdata_provider.as_ref().map(|_| "..."),
@@ -64,6 +70,7 @@ impl App {
             tags: Vec::new(),
             translation_id: None,
             data_provider: None,
+            fault_provider: None,
             bulkdata_provider: None,
             log_provider: None,
             update_provider: None,
@@ -91,6 +98,12 @@ impl App {
     #[must_use]
     pub fn with_data_provider(mut self, provider: impl DataProvider) -> Self {
         self.data_provider = Some(Box::new(provider));
+        self
+    }
+
+    #[must_use]
+    pub fn with_fault_provider(mut self, provider: impl FaultProvider) -> Self {
+        self.fault_provider = Some(Arc::new(provider));
         self
     }
 
@@ -172,6 +185,11 @@ impl App {
     #[must_use]
     pub fn data_provider(&self) -> Option<&dyn DataProvider> {
         self.data_provider.as_deref()
+    }
+
+    #[must_use]
+    pub fn fault_provider(&self) -> Option<Arc<dyn FaultProvider>> {
+        self.fault_provider.clone()
     }
 
     #[must_use]
