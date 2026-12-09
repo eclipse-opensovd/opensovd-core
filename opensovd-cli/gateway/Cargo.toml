@@ -22,7 +22,7 @@ jsonschema = ["opensovd-server/jsonschema", "dep:schemars"]
 json-preserve-order = ["opensovd-server/json-preserve-order"]
 mock = ["dep:opensovd-mocks"]
 tls = ["libcli/tls", "opensovd-server/tls"]
-mdns = ["libcli/mdns", "opensovd-extra/mdns", "dep:http-body-util"]
+mdns = ["libcli/mdns", "opensovd-extra/mdns", "dep:http-body-util", "dep:serde_json"]
 
 [dependencies]
 anyhow = { workspace = true }
@@ -35,7 +35,7 @@ opensovd-extra = { workspace = true, features = ["http-proxy", "trace"] }
 opensovd-mocks = { workspace = true, optional = true }
 schemars = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"] }
-serde_json = { workspace = true, features = ["std"] }
+serde_json = { workspace = true, optional = true, features = ["std"] }
 tokio = { workspace = true, features = ["macros", "rt", "signal", "time", "sync"] }
 tower = { workspace = true, features = ["util"] }
 tracing = { workspace = true }
@@ -43,6 +43,7 @@ clap = { workspace = true, features = ["cargo", "derive", "env", "error-context"
 
 [dev-dependencies]
 opensovd-models = { workspace = true }
+serde_json = { workspace = true, features = ["std"] }
 opensovd-providers = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros"] }
 
