@@ -17,7 +17,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use opensovd_core::{Component, Topology};
 use opensovd_extra::Announcement;
-use opensovd_gateway::{cli, run_with_shutdown};
+use opensovd_gateway::{Gateway as Runner, cli};
 use opensovd_server::Server;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -46,9 +46,14 @@ impl Gateway {
         let options = cli::try_parse_from(args).unwrap();
         let (stop, stopped) = oneshot::channel();
         drop(reservation);
-        let task = tokio::spawn(run_with_shutdown(options, Topology::default(), async {
-            let _ = stopped.await;
-        }));
+        let task = tokio::spawn(
+            Runner::new(options)
+                .topology(Topology::default())
+                .shutdown(async {
+                    let _ = stopped.await;
+                })
+                .run(),
+        );
         let gateway = Self {
             address,
             stop,

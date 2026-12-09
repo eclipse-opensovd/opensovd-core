@@ -9,7 +9,7 @@
 use std::time::Duration;
 
 use opensovd_core::Topology;
-use opensovd_gateway::{cli, run_with_shutdown};
+use opensovd_gateway::{Gateway, cli};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
@@ -79,9 +79,14 @@ async fn events_of_an_upstream_reach_the_client_unbuffered() {
         cli::try_parse_from(["gateway", "--url", &url, "--upstream-url", &upstream_url]).unwrap();
     let (stop, stopped) = oneshot::channel::<()>();
     drop(reservation);
-    let gateway = tokio::spawn(run_with_shutdown(options, Topology::default(), async {
-        let _ = stopped.await;
-    }));
+    let gateway = tokio::spawn(
+        Gateway::new(options)
+            .topology(Topology::default())
+            .shutdown(async {
+                let _ = stopped.await;
+            })
+            .run(),
+    );
     let mut client = tokio::time::timeout(STEP, async {
         loop {
             if let Ok(stream) = TcpStream::connect(address).await {

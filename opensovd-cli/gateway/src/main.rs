@@ -14,7 +14,7 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    if let Err(e) = block_on(opensovd_gateway::run_default(cli)) {
+    if let Err(e) = block_on(opensovd_gateway::Gateway::new(cli).run()) {
         eprintln!("Error: {e:?}");
         return ExitCode::FAILURE;
     }

@@ -4,7 +4,7 @@
 //! Use the gateway through its public API, as an embedding application does.
 
 use opensovd_core::{Component, Topology};
-use opensovd_gateway::{cli, run_with_shutdown};
+use opensovd_gateway::{Gateway, cli};
 use opensovd_models::data::DataCategory;
 use opensovd_providers::data::{Constant, DataProviderBuilder};
 
@@ -32,7 +32,10 @@ async fn application_supplies_a_topology_and_handles_configuration_errors() {
         "https://127.0.0.1:1/sovd",
     ])
     .unwrap();
-    let error = run_with_shutdown(options, topology, std::future::pending())
+    let error = Gateway::new(options)
+        .topology(topology)
+        .shutdown(std::future::pending())
+        .run()
         .await
         .unwrap_err();
     assert!(error.to_string().contains("http:// URL"), "{error}");

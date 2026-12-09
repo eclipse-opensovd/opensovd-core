@@ -11,23 +11,27 @@
 //! let topology = opensovd_core::Topology::default();
 //! // Register components, apps and providers in the topology here.
 //! let options = opensovd_gateway::cli::try_parse_from(std::env::args_os())?;
-//! opensovd_gateway::run(options, topology).await
+//! opensovd_gateway::Gateway::new(options)
+//!     .topology(topology)
+//!     .run()
+//!     .await
 //! # }
 //! ```
 //!
 //! The gateway's `SOVD_*` environment variables and command-line options apply
 //! equally to an embedded gateway. The caller owns tracing initialization.
-//! [`run_with_shutdown`] permits the host to control graceful shutdown.
+//! [`Gateway::shutdown`] permits the host to control graceful shutdown.
 //!
 //! The gateway builds its authentication from `--auth-*`. An application with
-//! its own [`Auth`] passes it to [`run_with_auth`] or
-//! [`run_with_auth_and_shutdown`] instead, and may not combine it with `--auth-jwks`.
+//! its own [`Auth`] passes it to [`Gateway::auth`] instead, and may not combine
+//! it with `--auth-jwks`.
 
 pub mod cli;
 #[cfg(feature = "mdns")]
 mod discovery;
 mod upstream;
 
+use std::pin::Pin;
 use std::time::Duration;
 
 use opensovd_core::Topology;
@@ -58,59 +62,81 @@ const VENDOR_INFO: OpenSovdInfo = OpenSovdInfo {
     name: "OpenSOVD",
 };
 
-/// Runs the gateway with its usual empty or mock topology and signal handling.
-///
-/// # Errors
-///
-/// Returns an error if configuration, startup or serving fails.
-pub async fn run_default(cli: cli::Cli) -> anyhow::Result<()> {
-    let topology = configure_topology(&cli).await;
-    serve(
-        cli,
-        None,
-        topology,
-        libcli::shutdown_signal(),
-        libcli::shutdown_signal(),
-    )
-    .await
-}
-
-/// Runs the gateway with a caller-provided topology and signal handling.
-///
-/// The caller initializes tracing if required. `--mock` cannot be combined
-/// with a supplied topology; use [`run_default`] for the mock topology.
-///
-/// # Errors
-///
-/// Returns an error if configuration, startup or serving fails.
-pub async fn run(cli: cli::Cli, topology: Topology) -> anyhow::Result<()> {
-    ensure_no_mock(&cli)?;
-    serve(
-        cli,
-        None,
-        topology,
-        libcli::shutdown_signal(),
-        libcli::shutdown_signal(),
-    )
-    .await
-}
-
-/// Runs the gateway until `shutdown` resolves, using a caller-provided topology.
-///
-/// On shutdown the server stops gracefully and any mDNS announcement is withdrawn.
-/// Connections still open after a grace period of 5 seconds are dropped.
-/// The caller initializes tracing if required.
-///
-/// # Errors
-///
-/// Returns an error if `--mock` is selected, or configuration, startup or serving fails.
-pub async fn run_with_shutdown(
+/// The gateway of the binary, set up with the parts an embedding application
+/// supplies, and run by [`Gateway::run`].
+#[must_use]
+pub struct Gateway {
     cli: cli::Cli,
-    topology: Topology,
-    shutdown: impl Future<Output = ()> + Send + 'static,
-) -> anyhow::Result<()> {
-    ensure_no_mock(&cli)?;
-    serve(cli, None, topology, shutdown, std::future::pending()).await
+    topology: Option<Topology>,
+    auth: Option<Auth>,
+    shutdown: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
+}
+
+impl Gateway {
+    /// The gateway of `cli`, with its empty or `--mock` topology, the auth of
+    /// `--auth-*`, and shutdown on SIGTERM or Ctrl-C, of which a second one
+    /// forces it.
+    pub fn new(cli: cli::Cli) -> Self {
+        Self {
+            cli,
+            topology: None,
+            auth: None,
+            shutdown: None,
+        }
+    }
+
+    /// Serves `topology` instead, which cannot be combined with `--mock`.
+    pub fn topology(mut self, topology: Topology) -> Self {
+        self.topology = Some(topology);
+        self
+    }
+
+    /// Authenticates and authorizes with `auth` instead, which cannot be
+    /// combined with `--auth-jwks`.
+    pub fn auth(mut self, auth: Auth) -> Self {
+        self.auth = Some(auth);
+        self
+    }
+
+    /// Shuts down once `shutdown` resolves instead of on a signal. The server
+    /// stops gracefully and any mDNS announcement is withdrawn; connections
+    /// still open after a grace period of 5 seconds are dropped.
+    pub fn shutdown(mut self, shutdown: impl Future<Output = ()> + Send + 'static) -> Self {
+        self.shutdown = Some(Box::pin(shutdown));
+        self
+    }
+
+    /// Runs the gateway until it shuts down. The caller initializes tracing
+    /// if required.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a supplied topology meets `--mock` or a supplied
+    /// auth `--auth-jwks`, or if configuration, startup or serving fails.
+    pub async fn run(self) -> anyhow::Result<()> {
+        let Self {
+            cli,
+            topology,
+            auth,
+            shutdown,
+        } = self;
+        let topology = match topology {
+            Some(topology) => {
+                ensure_no_mock(&cli)?;
+                topology
+            }
+            None => configure_topology(&cli).await,
+        };
+        if auth.is_some() {
+            ensure_no_auth_options(&cli)?;
+        }
+        if let Some(shutdown) = shutdown {
+            serve(cli, auth, topology, shutdown, std::future::pending()).await
+        } else {
+            let signal = libcli::shutdown_signal;
+            serve(cli, auth, topology, signal(), signal()).await
+        }
+    }
 }
 
 #[cfg_attr(not(feature = "mock"), expect(clippy::unnecessary_wraps))]
@@ -120,48 +146,6 @@ fn ensure_no_mock(cli: &cli::Cli) -> anyhow::Result<()> {
     #[cfg(not(feature = "mock"))]
     let _ = cli;
     Ok(())
-}
-
-/// Runs the gateway with a caller-provided topology and [`Auth`], and signal handling.
-///
-/// The `--auth-*` options do not build the authentication here; see
-/// [`run_with_auth_and_shutdown`].
-///
-/// # Errors
-///
-/// Returns an error if configuration, startup or serving fails.
-pub async fn run_with_auth(cli: cli::Cli, topology: Topology, auth: Auth) -> anyhow::Result<()> {
-    ensure_no_mock(&cli)?;
-    ensure_no_auth_options(&cli)?;
-    serve(
-        cli,
-        Some(auth),
-        topology,
-        libcli::shutdown_signal(),
-        libcli::shutdown_signal(),
-    )
-    .await
-}
-
-/// Runs the gateway with a caller-provided topology and [`Auth`] until `shutdown` resolves.
-///
-/// For an application that authenticates and authorizes requests itself. The
-/// caller initializes tracing if required.
-///
-/// # Errors
-///
-/// Returns an error if `--mock` or `--auth-jwks` is selected, as the supplied
-/// topology and `auth` replace them, or if configuration, startup or serving
-/// fails.
-pub async fn run_with_auth_and_shutdown(
-    cli: cli::Cli,
-    topology: Topology,
-    auth: Auth,
-    shutdown: impl Future<Output = ()> + Send + 'static,
-) -> anyhow::Result<()> {
-    ensure_no_mock(&cli)?;
-    ensure_no_auth_options(&cli)?;
-    serve(cli, Some(auth), topology, shutdown, std::future::pending()).await
 }
 
 fn ensure_no_auth_options(cli: &cli::Cli) -> anyhow::Result<()> {
@@ -477,14 +461,15 @@ mod tests {
         let cli = cli::try_parse_from(["gateway", "--url", &url]).unwrap();
         let (stop, stopped) = oneshot::channel();
         drop(reservation);
-        let task = tokio::spawn(run_with_auth_and_shutdown(
-            cli,
-            Topology::default(),
-            Auth::new(OkToken, Authenticated),
-            async {
-                let _ = stopped.await;
-            },
-        ));
+        let task = tokio::spawn(
+            Gateway::new(cli)
+                .topology(Topology::default())
+                .auth(Auth::new(OkToken, Authenticated))
+                .shutdown(async {
+                    let _ = stopped.await;
+                })
+                .run(),
+        );
         let anonymous = get(address, None).await;
         assert!(anonymous.starts_with("HTTP/1.1 401"), "{anonymous}");
         let wrong = get(address, Some("Bearer no")).await;
@@ -509,14 +494,13 @@ mod tests {
             "issuer",
         ])
         .unwrap();
-        let error = run_with_auth_and_shutdown(
-            cli,
-            Topology::default(),
-            Auth::new(OkToken, Authenticated),
-            std::future::pending(),
-        )
-        .await
-        .unwrap_err();
+        let error = Gateway::new(cli)
+            .topology(Topology::default())
+            .auth(Auth::new(OkToken, Authenticated))
+            .shutdown(std::future::pending())
+            .run()
+            .await
+            .unwrap_err();
         assert!(error.to_string().contains("--auth-jwks"));
     }
 
@@ -566,14 +550,15 @@ mod tests {
             cli::try_parse_from(["gateway", "--url", &url, "--upstream-url", &upstream]).unwrap();
         let (stop, stopped) = oneshot::channel();
         drop(reservation);
-        let task = tokio::spawn(run_with_auth_and_shutdown(
-            cli,
-            Topology::default(),
-            issuing_auth(),
-            async {
-                let _ = stopped.await;
-            },
-        ));
+        let task = tokio::spawn(
+            Gateway::new(cli)
+                .topology(Topology::default())
+                .auth(issuing_auth())
+                .shutdown(async {
+                    let _ = stopped.await;
+                })
+                .run(),
+        );
         let issued = post(address, "/sovd/v1/authorize").await;
         assert!(issued.starts_with("HTTP/1.1 200"), "{issued}");
         assert!(issued.ends_with("issued"), "{issued}");
@@ -592,14 +577,13 @@ mod tests {
     #[tokio::test]
     async fn supplied_auth_cannot_be_combined_with_mock() {
         let cli = cli::try_parse_from(["gateway", "--mock"]).unwrap();
-        let error = run_with_auth_and_shutdown(
-            cli,
-            Topology::default(),
-            Auth::new(OkToken, Authenticated),
-            std::future::pending(),
-        )
-        .await
-        .unwrap_err();
+        let error = Gateway::new(cli)
+            .topology(Topology::default())
+            .auth(Auth::new(OkToken, Authenticated))
+            .shutdown(std::future::pending())
+            .run()
+            .await
+            .unwrap_err();
         assert!(error.to_string().contains("--mock"));
     }
 
@@ -614,7 +598,10 @@ mod tests {
     #[tokio::test]
     async fn supplied_topology_cannot_be_combined_with_mock() {
         let cli = cli::try_parse_from(["gateway", "--mock"]).unwrap();
-        let error = run_with_shutdown(cli, Topology::default(), std::future::pending())
+        let error = Gateway::new(cli)
+            .topology(Topology::default())
+            .shutdown(std::future::pending())
+            .run()
             .await
             .unwrap_err();
         assert!(error.to_string().contains("--mock"));
@@ -639,7 +626,10 @@ mod tests {
             "test-id",
         ])
         .unwrap();
-        let error = run_with_shutdown(cli, Topology::default(), std::future::pending())
+        let error = Gateway::new(cli)
+            .topology(Topology::default())
+            .shutdown(std::future::pending())
+            .run()
             .await
             .unwrap_err();
         assert!(error.to_string().contains("loopback"));
@@ -690,9 +680,14 @@ mod tests {
             .add_component(Component::new("local", "Local").with_data_provider(provider));
         let (stop, stopped) = oneshot::channel();
         drop(reservation);
-        let task = tokio::spawn(run_with_shutdown(cli, topology, async {
-            let _ = stopped.await;
-        }));
+        let task = tokio::spawn(
+            Gateway::new(cli)
+                .topology(topology)
+                .shutdown(async {
+                    let _ = stopped.await;
+                })
+                .run(),
+        );
         let response = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 if let Ok(mut stream) = tokio::net::TcpStream::connect(address).await {
