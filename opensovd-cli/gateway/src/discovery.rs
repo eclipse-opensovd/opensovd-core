@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 Contributors to the Eclipse Foundation
 // SPDX-License-Identifier: Apache-2.0
 
-//! Upstream SOVD servers found via mDNS, for `--enable-mdns-upstream-discovery`.
+//! Upstream SOVD servers found via mDNS, for `--upstream-mdns-discovery`.
 //!
 //! A server announced as `_sovd._tcp` joins the federation as an upstream of
 //! its entities once its `/version-info` names its API, and leaves when it

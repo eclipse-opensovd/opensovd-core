@@ -10,7 +10,7 @@ use opensovd_server::Listener;
 
 const HEADING: &str = "mDNS Options";
 
-/// The id of a binary's `--enable-mdns-upstream-discovery` flag, which lets
+/// The id of a binary's `--upstream-mdns-discovery` flag, which lets
 /// `--mdns-interface` restrict browsing without `--mdns-id`.
 const DISCOVERY_ARG: &str = "mdns_discovery";
 
@@ -41,7 +41,7 @@ struct Options {
     )]
     host: Option<String>,
 
-    /// Announce, and with --enable-mdns-upstream-discovery look for
+    /// Announce, and with --upstream-mdns-discovery look for
     /// upstreams, only on these network interfaces (comma-separated).
     #[arg(
         id = "mdns_interface",

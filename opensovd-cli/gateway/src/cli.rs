@@ -92,15 +92,7 @@ where
     I: IntoIterator<Item = T>,
     T: Into<std::ffi::OsString> + Clone,
 {
-    let cli = Cli::try_parse_from(args)?;
-    #[cfg(feature = "mdns")]
-    if cli.upstream.mdns_discovery_forward_authorization && !cli.upstream.mdns_discovery {
-        use clap::CommandFactory;
-        let msg =
-            "--mdns-discovery-forward-authorization requires --enable-mdns-upstream-discovery";
-        return Err(Cli::command().error(clap::error::ErrorKind::MissingRequiredArgument, msg));
-    }
-    Ok(cli)
+    Cli::try_parse_from(args)
 }
 
 #[derive(Args)]
@@ -185,11 +177,12 @@ pub struct UpstreamArgs {
     ///
     /// Any device on these interfaces that announces `_sovd._tcp` becomes an
     /// upstream, so limit them to trusted networks. Discovered servers get no
-    /// client token unless --mdns-discovery-forward-authorization is given.
+    /// client token unless --upstream-mdns-forward-authorization is given.
     #[cfg(feature = "mdns")]
     #[arg(
-        long = "enable-mdns-upstream-discovery",
-        env = "SOVD_ENABLE_MDNS_UPSTREAM_DISCOVERY"
+        help_heading = UPSTREAM_HEADING,
+        long = "upstream-mdns-discovery",
+        env = "SOVD_UPSTREAM_MDNS_DISCOVERY"
     )]
     pub mdns_discovery: bool,
 
@@ -197,8 +190,10 @@ pub struct UpstreamArgs {
     /// mDNS as well, which only trusted servers should get.
     #[cfg(feature = "mdns")]
     #[arg(
-        long = "mdns-discovery-forward-authorization",
-        env = "SOVD_MDNS_DISCOVERY_FORWARD_AUTHORIZATION"
+        help_heading = UPSTREAM_HEADING,
+        long = "upstream-mdns-forward-authorization",
+        env = "SOVD_UPSTREAM_MDNS_FORWARD_AUTHORIZATION",
+        requires = "mdns_discovery"
     )]
     pub mdns_discovery_forward_authorization: bool,
 }
@@ -590,17 +585,12 @@ mod tests {
         let parse = |args: &[&str]| try_parse_from(["gateway"].iter().chain(args));
 
         assert!(!parse(&[]).unwrap().upstream.mdns_discovery);
-        let cli = parse(&["--enable-mdns-upstream-discovery"]).unwrap();
+        let cli = parse(&["--upstream-mdns-discovery"]).unwrap();
         assert!(cli.upstream.mdns_discovery);
-        let cli = parse(&[
-            "--enable-mdns-upstream-discovery",
-            "--mdns-interface",
-            "eth1",
-        ])
-        .unwrap();
+        let cli = parse(&["--upstream-mdns-discovery", "--mdns-interface", "eth1"]).unwrap();
         assert_eq!(cli.server.mdns_interfaces().collect::<Vec<_>>(), ["eth1"]);
         assert!(parse(&["--mdns-interface", "eth1"]).is_err());
-        assert!(parse(&["--enable-mdns-upstream-discovery", "--mdns-host", "gw"]).is_err());
+        assert!(parse(&["--upstream-mdns-discovery", "--mdns-host", "gw"]).is_err());
     }
 
     #[test]
@@ -608,15 +598,15 @@ mod tests {
     fn discovered_upstreams_get_the_token_only_if_asked() {
         let parse = |args: &[&str]| try_parse_from(["gateway"].iter().chain(args));
 
-        let cli = parse(&["--enable-mdns-upstream-discovery"]).unwrap();
+        let cli = parse(&["--upstream-mdns-discovery"]).unwrap();
         assert!(!cli.upstream.mdns_discovery_forward_authorization);
         let cli = parse(&[
-            "--enable-mdns-upstream-discovery",
-            "--mdns-discovery-forward-authorization",
+            "--upstream-mdns-discovery",
+            "--upstream-mdns-forward-authorization",
         ])
         .unwrap();
         assert!(cli.upstream.mdns_discovery_forward_authorization);
-        assert!(parse(&["--mdns-discovery-forward-authorization"]).is_err());
+        assert!(parse(&["--upstream-mdns-forward-authorization"]).is_err());
     }
 
     #[test]

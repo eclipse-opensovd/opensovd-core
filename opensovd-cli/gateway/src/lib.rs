@@ -288,7 +288,7 @@ async fn configure_topology(cli: &cli::Cli) -> Topology {
 struct Mdns {
     /// Its own announcement, with `--mdns-id`.
     announcement: Option<opensovd_extra::Announcement>,
-    /// The search for upstreams, with `--enable-mdns-upstream-discovery`.
+    /// The search for upstreams, with `--upstream-mdns-discovery`.
     discovery: Option<DiscoveryConfig>,
 }
 
@@ -348,7 +348,7 @@ impl MdnsRunning {
     }
 }
 
-/// The search for upstreams via mDNS, if `--enable-mdns-upstream-discovery`
+/// The search for upstreams via mDNS, if `--upstream-mdns-discovery`
 /// asks for it, which adds them to `federation`.
 #[cfg(feature = "mdns")]
 fn configure_discovery(

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 Contributors to the Eclipse Foundation
 // SPDX-License-Identifier: Apache-2.0
 
-//! `--enable-mdns-upstream-discovery`: a gateway finds an SOVD server that is
+//! `--upstream-mdns-discovery`: a gateway finds an SOVD server that is
 //! announced via mDNS, serves its entities, and lets go of it once the server
 //! withdraws its announcement. Without the option it does not look.
 //!
@@ -146,7 +146,7 @@ async fn gateway_serves_the_entities_of_an_upstream_announced_via_mdns() {
         .unwrap();
     let upstream_task = tokio::spawn(async move { upstream.serve().await });
 
-    let discovering = Gateway::start(&["--enable-mdns-upstream-discovery"]).await;
+    let discovering = Gateway::start(&["--upstream-mdns-discovery"]).await;
     let default = Gateway::start(&[]).await;
 
     let announcer = Announcement::new(SocketAddr::from(([0, 0, 0, 0], port)))
