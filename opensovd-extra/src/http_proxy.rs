@@ -1541,6 +1541,7 @@ mod tests {
         assert_eq!(response.status(), 502);
         let body = response.into_body().collect().await.unwrap().to_bytes();
         let json: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["error_code"], "vendor-specific");
         assert_eq!(json["vendor_code"], "upstream-unreachable");
     }
 

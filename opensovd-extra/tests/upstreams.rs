@@ -16,8 +16,8 @@ use http_body_util::{BodyExt, Full};
 use hyper::{Method, Request, Response};
 use opensovd_extra::federation::DISCOVERED_HOP;
 use opensovd_extra::{Federation, ForwardRoute, SharedForwardRoute, Upstream};
-use opensovd_models::GenericError;
 use opensovd_models::discovery::{Entities, EntityCapabilities, EntityReference};
+use opensovd_models::{ErrorCode, GenericError};
 use opensovd_server::{Server, Topology};
 use rstest::rstest;
 use serde::Deserialize;
@@ -321,8 +321,11 @@ fn entities(json: Value) -> Vec<EntityReference> {
     list.items
 }
 
+/// The `vendor_code` of an error of the gateway's own, which is
+/// `vendor-specific` (ISO 17978-3 Table 18).
 fn vendor_code(json: Value) -> Option<String> {
     let error: GenericError = serde_json::from_value(json).unwrap();
+    assert_eq!(error.error_code, ErrorCode::VendorSpecific);
     error.vendor_code
 }
 
