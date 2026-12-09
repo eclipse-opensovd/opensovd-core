@@ -45,7 +45,7 @@ clap = { workspace = true, features = ["cargo", "derive", "env", "error-context"
 opensovd-models = { workspace = true }
 serde_json = { workspace = true, features = ["std"] }
 opensovd-providers = { workspace = true }
-tokio = { workspace = true, features = ["io-util", "macros"] }
+tokio = { workspace = true, features = ["io-util", "macros", "test-util"] }
 
 [build-dependencies]
 libcli-build = { workspace = true }

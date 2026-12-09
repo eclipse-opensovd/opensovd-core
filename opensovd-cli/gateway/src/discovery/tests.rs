@@ -28,7 +28,9 @@ fn ms(ms: u64) -> Duration {
 type Outcome = dyn Fn(&DiscoveredServer, usize) -> (Duration, bool) + Send + Sync;
 
 /// Discovery with servers that are not there but probed as `outcome`
-/// says.
+/// says. Nothing in it does I/O, so a test that waits to see that nothing
+/// happens runs on a paused clock, which only moves on once every task
+/// waits for it.
 struct Harness {
     events: mpsc::UnboundedSender<BrowseEvent>,
     federation: Arc<Federation>,
@@ -164,7 +166,7 @@ async fn a_multihomed_gateway_is_skipped_without_hiding_a_peer_with_the_same_nam
     assert!(!harness.take(renamed));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_removal_cancels_the_probe_under_way() {
     let harness = Harness::start(|_, _| (ms(100), true));
     harness.send(BrowseEvent::Resolved(server(SERVER, 1)));
@@ -292,10 +294,10 @@ async fn an_announcement_returning_to_the_known_server_cancels_a_newer_probe() {
     assert!(federation.remove_discovered(SERVER));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_failed_probe_is_retried_until_it_succeeds() {
     let harness = Harness::start(|_, before| (Duration::ZERO, before >= 3));
-    let started = std::time::Instant::now();
+    let started = tokio::time::Instant::now();
 
     harness.send(BrowseEvent::Resolved(server(SERVER, 1)));
 
@@ -305,7 +307,7 @@ async fn a_failed_probe_is_retried_until_it_succeeds() {
     assert!(started.elapsed() >= ms(140));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_removal_ends_the_retries() {
     let harness = Harness::start(|_, _| (Duration::ZERO, false));
     harness.send(BrowseEvent::Resolved(server(SERVER, 1)));
@@ -320,7 +322,7 @@ async fn a_removal_ends_the_retries() {
     assert!(!harness.take(SERVER));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_unusable_announcement_is_not_probed_again_until_it_changes() {
     let harness = Harness::start(|_, _| (Duration::ZERO, true));
     harness.send(BrowseEvent::Resolved(server(SERVER, 0)));
@@ -338,7 +340,7 @@ async fn an_unusable_announcement_is_not_probed_again_until_it_changes() {
     assert_eq!(harness.calls(), [server(SERVER, 0), server(SERVER, 1)]);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn removing_an_unusable_announcement_allows_it_to_be_probed_again() {
     let harness = Harness::start(|_, _| (Duration::ZERO, true));
     harness.send(BrowseEvent::Resolved(server(SERVER, 0)));
@@ -441,7 +443,7 @@ async fn a_probe_does_not_get_the_addresses_of_the_gateway() {
     assert_eq!(harness.calls(), [at(SERVER, 1, "192.0.2.20")]);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_announcement_that_turns_local_removes_the_upstream() {
     let harness = Harness::start(|_, _| (Duration::ZERO, true));
     harness.send(BrowseEvent::Resolved(at(SERVER, 2, "192.0.2.20")));
