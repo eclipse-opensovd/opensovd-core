@@ -119,3 +119,14 @@ rust_test(
         "//:opensovd-providers",
     ] + crate_deps(["tokio"]),
 )
+
+rust_test(
+    name = "event_stream_test",
+    srcs = ["tests/event_stream.rs"],
+    crate_name = "event_stream_test",
+    edition = "2024",
+    deps = [
+        ":opensovd_gateway_lib",
+        "//:opensovd-core",
+    ] + crate_deps(["tokio"]),
+)
