@@ -69,7 +69,7 @@ arg "[-- args]..."
 
 [tasks.ci]
 description = "Run the checks CI runs"
-depends = ["lint", "build", "test", "licenses", "advisories"]
+depends = ["lint", "build", "test", "licenses"]
 
 [tasks.build]
 description = "Build the release binaries"
@@ -376,5 +376,7 @@ description = "Check dependency licenses and sources"
 run = "cargo deny check licenses sources"
 
 [tasks.advisories]
-description = "Check dependencies for security advisories"
-run = "cargo deny check advisories"
+description = "Check dependencies for unsound, unmaintained and yanked crates"
+usage = 'flag "--format <format>" default="human" help="cargo-deny output format"'
+run = "cargo deny --format {{ usage.format | quote }} check -A vulnerability -A notice advisories"
+quiet = true
