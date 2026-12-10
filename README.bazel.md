@@ -98,7 +98,7 @@ date. The caller is responsible for matching the revision and timestamp to the
 OpenSOVD source being built.
 
 Run the build-stamp regression check from the workspace root with
-`bash opensovd-cli/gateway/tests/build_stamp_test.sh`.
+`bash opensovd-cli/gateway/tests/build_stamp_test.sh`. CI runs this check too.
 
 ## Library Targets
 
@@ -117,6 +117,9 @@ deps = [
 Using the same targets as Core preserves compatible Rust crate identities when
 exchanging types with Core libraries. Consumers must provide compatible Rust
 and C/C++ toolchains.
+
+CI also builds `tests/bazel_consumer` as a separate module with a local path
+override for Core, exercising the checked-out sources as an external dependency.
 
 ## S-CORE Compatibility
 

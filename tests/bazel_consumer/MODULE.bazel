@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Contributors to the Eclipse Foundation
+# SPDX-License-Identifier: Apache-2.0
+
+module(name = "opensovd_consumer_fixture")
+
+bazel_dep(name = "opensovd_core", version = "0.0.0")
+bazel_dep(name = "rules_rust", version = "0.70.0")
+
+local_path_override(
+    module_name = "opensovd_core",
+    path = "../..",
+)
+
+rust = use_extension("@rules_rust//rust:extensions.bzl", "rust")
+rust.toolchain(
+    edition = "2024",
+    versions = ["1.100.0"],
+)
+use_repo(rust, "rust_toolchains")
+register_toolchains("@rust_toolchains//:all")

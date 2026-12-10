@@ -32,3 +32,10 @@ jobs:
 
       - name: Query Bazel targets
         run: bazel query //...
+
+      - name: Test build stamp
+        run: bash opensovd-cli/gateway/tests/build_stamp_test.sh
+
+      - name: Build external consumer fixture
+        working-directory: tests/bazel_consumer
+        run: bazel build //...
