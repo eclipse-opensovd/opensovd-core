@@ -17,7 +17,7 @@ use std::time::Instant;
 use async_trait::async_trait;
 use opensovd_core::Component;
 use opensovd_models::data::DataCategory;
-use opensovd_providers::data::{Constant, DataProviderBuilder, ReadableDataResource, Value};
+use opensovd_providers::data::{Constant, DataProviderBuilder, ReadableDataResource};
 use opensovd_server::{Server, Topology};
 use sysinfo::System;
 use tokio::net::TcpListener;
@@ -55,7 +55,7 @@ impl Uptime {
 
 #[async_trait]
 impl ReadableDataResource for Uptime {
-    type Value = Value<f64>;
+    type Value = f64;
 
     async fn read(&self) -> Result<Self::Value, opensovd_core::DataError> {
         let seconds: f64 = tokio::fs::read_to_string("/proc/uptime")
@@ -63,7 +63,7 @@ impl ReadableDataResource for Uptime {
             .ok()
             .and_then(|c| c.split_whitespace().next()?.parse().ok())
             .unwrap_or_else(|| self.0.elapsed().as_secs_f64());
-        Ok(Value::new(seconds))
+        Ok(seconds)
     }
 }
 
@@ -78,7 +78,7 @@ impl CpuUsage {
 
 #[async_trait]
 impl ReadableDataResource for CpuUsage {
-    type Value = Value<f64>;
+    type Value = f64;
 
     async fn read(&self) -> Result<Self::Value, opensovd_core::DataError> {
         let cpu: f64 = {
@@ -89,7 +89,7 @@ impl ReadableDataResource for CpuUsage {
             sys.refresh_cpu_usage();
             sys.global_cpu_usage().into()
         };
-        Ok(Value::new(cpu))
+        Ok(cpu)
     }
 }
 
@@ -104,7 +104,7 @@ impl MemoryUsage {
 
 #[async_trait]
 impl ReadableDataResource for MemoryUsage {
-    type Value = Value<f64>;
+    type Value = f64;
 
     async fn read(&self) -> Result<Self::Value, opensovd_core::DataError> {
         let pct: f64 = {
@@ -123,7 +123,7 @@ impl ReadableDataResource for MemoryUsage {
                 0.0
             }
         };
-        Ok(Value::new(pct))
+        Ok(pct)
     }
 }
 

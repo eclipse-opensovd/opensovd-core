@@ -158,7 +158,7 @@ def test_reader_put_denied(client, key):
     response = client.put(
         "/v1/components/ecu/data/speed",
         headers={"Authorization": f"Bearer {token}"},
-        json={"value": 42},
+        json={"data": 42},
     )
     assert response.status_code == 403
     data = response.json()
@@ -178,7 +178,7 @@ def test_admin_put_allowed(client, key):
     response = client.put(
         "/v1/components/ecu/data/speed",
         headers={"Authorization": f"Bearer {token}"},
-        json={"value": 42},
+        json={"data": 42},
     )
     # Admin is authorized -- endpoint may reject the body (422) or not exist (404)
     assert response.status_code != 403, "admin should not be denied by policy"
@@ -198,7 +198,7 @@ def test_technician_put_on_assigned_component_allowed(client, key):
     response = client.put(
         "/v1/components/ecu/data/speed",
         headers={"Authorization": f"Bearer {token}"},
-        json={"value": 42},
+        json={"data": 42},
     )
     assert response.status_code not in (401, 403)
 
@@ -209,7 +209,7 @@ def test_technician_put_on_other_component_denied(client, key):
     response = client.put(
         "/v1/components/gateway/data/speed",
         headers={"Authorization": f"Bearer {token}"},
-        json={"value": 42},
+        json={"data": 42},
     )
     assert response.status_code == 403
 
