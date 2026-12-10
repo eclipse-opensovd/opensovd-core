@@ -1779,7 +1779,9 @@ name = "opensovd-providers"
 version = "0.1.1"
 dependencies = [
  "async-trait",
+ "futures",
  "indexmap",
+ "jiff 0.2.46",
  "opensovd-core",
  "opensovd-models",
  "schemars",
