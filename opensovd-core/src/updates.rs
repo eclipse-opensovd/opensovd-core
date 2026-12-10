@@ -193,7 +193,19 @@ impl Updates {
 
     #[must_use]
     pub async fn remove(&self, update_package_id: &str) -> bool {
+        self.remove_if_present(update_package_id)
+            .await
+            .unwrap_or(true)
+    }
+
+    /// Removes an update unless it is still active.
+    /// Returns `None` if the update does not exist, `Some(false)` if it is active.
+    #[must_use]
+    pub async fn remove_if_present(&self, update_package_id: &str) -> Option<bool> {
         let mut inner = self.inner.write().await;
+        if !inner.available.iter().any(|u| u.id() == update_package_id) {
+            return None;
+        }
         if inner
             .active
             .as_ref()
@@ -208,13 +220,13 @@ impl Updates {
                     })
                 });
             if !terminal {
-                return false;
+                return Some(false);
             }
             inner.active = None;
         }
         inner.available.retain(|u| u.id() != update_package_id);
         inner.feedback.remove(update_package_id);
-        true
+        Some(true)
     }
 
     #[must_use]
@@ -1010,6 +1022,7 @@ mod tests {
         let updates = updates_with(TestProviderBehavior::ReportFailure).await;
 
         assert!(updates.remove("first").await);
+        assert_eq!(updates.remove_if_present("first").await, None);
         assert!(matches!(
             updates.check_and_set_active("first", Phase::Prepare, UpdateError::UpdatePreparationInProgress).await,
             Err(UpdateError::UpdateNotFound(id)) if id == "first"

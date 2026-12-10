@@ -186,11 +186,11 @@ async fn delete_update_package(
 ) -> Result<StatusCode> {
     let topo = topology.read().await;
     let updates = entity.updates_provider(&topo)?;
-    if !updates.remove(&update_package_id).await {
-        return Ok(StatusCode::METHOD_NOT_ALLOWED);
+    match updates.remove_if_present(&update_package_id).await {
+        Some(true) => Ok(StatusCode::NO_CONTENT),
+        Some(false) => Ok(StatusCode::METHOD_NOT_ALLOWED),
+        None => Err(UpdateError::UpdateNotFound(update_package_id).into()),
     }
-
-    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn update_package_status(
