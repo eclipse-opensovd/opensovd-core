@@ -11,6 +11,7 @@ mod schema;
 mod server;
 #[cfg(feature = "tls")]
 mod tls;
+mod upstream_config;
 
 pub use ::http::request::Parts;
 pub use auth::{Access, Auth, AuthError, Authenticated, Authenticator, Authorizer, Principal};
@@ -24,3 +25,4 @@ pub use opensovd_models::version::VendorInfo;
 pub use routes::{api_request_uri, api_uri, encode_path_segment};
 pub use schema::JsonSchema;
 pub use server::{BuilderError, Listener, Server, ServerBuilder};
+pub use upstream_config::{UpstreamEntry, UpstreamFile, UpstreamFileError};

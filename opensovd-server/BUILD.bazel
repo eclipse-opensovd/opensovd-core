@@ -25,6 +25,7 @@ workspace_rust_library(
         "thiserror",
         "tokio",
         "tokio-rustls",
+        "toml",
         "tower",
         "tracing",
         "uuid",
