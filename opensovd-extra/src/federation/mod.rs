@@ -537,6 +537,16 @@ pub(crate) fn vendor_error(status: StatusCode, code: &str, message: &str) -> Res
     json_response(status, &GenericError::with_vendor_code(code, message))
 }
 
+/// The vendor code of the one error for an upstream that is not available,
+/// whether it did not answer in time or could not be reached (ISO 17978-3
+/// 5.8.3).
+pub(crate) const SERVER_UNAVAILABLE: &str = "server-unavailable";
+
+/// The 504 answer for an upstream that is not available.
+pub(crate) fn server_unavailable(message: &str) -> Response {
+    vendor_error(StatusCode::GATEWAY_TIMEOUT, SERVER_UNAVAILABLE, message)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

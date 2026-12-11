@@ -727,7 +727,7 @@ async fn an_upstream_that_hangs_answers_for_the_entities_after_it() {
     assert_eq!(status, 504);
     assert_eq!(
         common::vendor_code(json).as_deref(),
-        Some("upstream-timeout")
+        Some("server-unavailable")
     );
     assert_eq!(a.seen(), ["GET /components/flxc1000"]);
 }
@@ -748,6 +748,6 @@ async fn an_upstream_that_hangs_answers_for_an_unknown_entity() {
     assert_eq!(status, 504);
     assert_eq!(
         common::vendor_code(json).as_deref(),
-        Some("upstream-timeout")
+        Some("server-unavailable")
     );
 }

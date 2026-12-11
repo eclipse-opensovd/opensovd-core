@@ -14,7 +14,7 @@ use http::header::{
     IF_MODIFIED_SINCE, IF_NONE_MATCH, IF_RANGE, IF_UNMODIFIED_SINCE, RANGE, TRANSFER_ENCODING,
 };
 use http::request::Parts;
-use http::{Method, StatusCode, Uri};
+use http::{Method, Uri};
 use opensovd_server::Body;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
@@ -23,7 +23,7 @@ use tower::{Service as TowerService, ServiceExt};
 
 use super::{
     ApiRequest, COLLECTIONS, CUSTOM_PREFIX, DISCOVERY_TIMEOUT, ForwardRoute, RESOURCES, Request,
-    Response, ServerUri, Service, TARGET, api_uri, empty_body, read_body, vendor_error,
+    Response, ServerUri, Service, TARGET, api_uri, empty_body, read_body, server_unavailable,
 };
 
 /// A server that takes requests the server does not serve itself, by default
@@ -133,8 +133,7 @@ impl Upstream {
             .await
             .unwrap_or_else(|_| {
                 tracing::warn!(target: TARGET, "Upstream did not answer a look in time");
-                let message = "The upstream did not answer in time";
-                vendor_error(StatusCode::GATEWAY_TIMEOUT, "upstream-timeout", message)
+                server_unavailable("The upstream did not answer in time")
             })
     }
 

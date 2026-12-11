@@ -301,7 +301,7 @@ async fn json_without_a_reference_to_rewrite_stays_streamed() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_missing_unix_socket_answers_bad_gateway() {
+async fn a_missing_unix_socket_answers_gateway_timeout() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("missing.sock");
     let proxy = UpstreamProxy::unix_socket(
@@ -314,7 +314,7 @@ async fn a_missing_unix_socket_answers_bad_gateway() {
         .oneshot(request("GET", "/locks", b""))
         .await
         .unwrap();
-    assert_eq!(response.status(), 502);
+    assert_eq!(response.status(), 504);
 }
 
 #[tokio::test]
@@ -787,7 +787,7 @@ async fn a_json_body_that_does_not_decode_answers_bad_gateway() {
 }
 
 #[tokio::test]
-async fn an_unreachable_cda_answers_bad_gateway() {
+async fn an_unreachable_cda_answers_gateway_timeout() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     drop(listener);
@@ -800,11 +800,11 @@ async fn an_unreachable_cda_answers_bad_gateway() {
         .await
         .unwrap();
 
-    assert_eq!(response.status(), 502);
+    assert_eq!(response.status(), 504);
     let body = response.into_body().collect().await.unwrap().to_bytes();
     let json: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(json["error_code"], "vendor-specific");
-    assert_eq!(json["vendor_code"], "upstream-unreachable");
+    assert_eq!(json["vendor_code"], "server-unavailable");
 }
 
 #[tokio::test]
@@ -836,7 +836,7 @@ async fn an_upstream_without_a_response_head_in_time_answers_gateway_timeout() {
     let body = response.into_body().collect().await.unwrap().to_bytes();
     let json: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(json["error_code"], "vendor-specific");
-    assert_eq!(json["vendor_code"], "upstream-timeout");
+    assert_eq!(json["vendor_code"], "server-unavailable");
     hanging.abort();
 }
 

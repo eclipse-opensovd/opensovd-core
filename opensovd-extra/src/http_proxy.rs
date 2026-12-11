@@ -196,7 +196,7 @@ impl UpstreamProxy {
     /// Gives the upstream `timeout` to answer a request with the head of its
     /// response, instead of 60 seconds, or no limit for `None`. The time
     /// includes sending the request body. Without the head in time, the proxy
-    /// answers 504 with the vendor code `upstream-timeout`; a response body
+    /// answers 504 with the vendor code `server-unavailable`; a response body
     /// that follows the head in time is streamed however long it takes.
     #[must_use]
     pub fn request_timeout(mut self, timeout: Option<Duration>) -> Self {
@@ -262,11 +262,7 @@ impl UpstreamProxy {
         };
         let Ok(answer) = answer else {
             tracing::warn!(target: "forwarding", upstream = %self.endpoint, "Upstream did not answer in time");
-            return crate::federation::vendor_error(
-                StatusCode::GATEWAY_TIMEOUT,
-                "upstream-timeout",
-                "The upstream did not answer in time",
-            );
+            return crate::federation::server_unavailable("The upstream did not answer in time");
         };
         match answer {
             Ok(response) => {
@@ -278,7 +274,7 @@ impl UpstreamProxy {
             }
             Err(error) => {
                 tracing::warn!(target: "forwarding", upstream = %self.endpoint, error = %error, "Upstream unreachable");
-                bad_gateway("The upstream is unreachable")
+                crate::federation::server_unavailable("The upstream is unreachable")
             }
         }
     }
@@ -705,10 +701,14 @@ fn strip_hop_by_hop_headers(headers: &mut HeaderMap) {
     }
 }
 
-/// The answer when the upstream cannot be reached or answers what cannot be
-/// read, as a SOVD `GenericError`.
+/// The answer when the upstream answers what cannot be read, as a SOVD
+/// `GenericError`.
 fn bad_gateway(message: &str) -> Response<Body> {
-    crate::federation::vendor_error(StatusCode::BAD_GATEWAY, "upstream-unreachable", message)
+    crate::federation::vendor_error(
+        StatusCode::BAD_GATEWAY,
+        "upstream-invalid-response",
+        message,
+    )
 }
 
 #[cfg(test)]

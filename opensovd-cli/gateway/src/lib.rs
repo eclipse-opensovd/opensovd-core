@@ -442,7 +442,7 @@ mod tests {
 
     #[tokio::test]
     async fn supplied_authorize_is_served_before_the_upstreams_and_the_stub() {
-        // An upstream that does not answer: a forwarded request would be a 502.
+        // An upstream that does not answer: a forwarded request would be a 504.
         let unused = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let upstream = format!("http://{}/vehicle/v15", unused.local_addr().unwrap());
         drop(unused);
