@@ -20,5 +20,13 @@ async-trait = { workspace = true }
 serde_json = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["sync", "time"] }
 
+[dev-dependencies]
+opensovd-server = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread"] }
+
+# Compiles the C and C++ test components; nothing of it ends up in the library.
+[build-dependencies]
+cc = { workspace = true }
+
 [lints]
 workspace = true
