@@ -16,7 +16,9 @@ bazel query //...
 
 `//:opensovd-gateway` is the gateway binary target. The root package also
 exposes library aliases, described below; other package-local targets are
-internal. There are no Bazel test targets. Tests run through Cargo, see the
+internal. Hosts with C or C++ components also use `//opensovd-ffi:opensovd_ffi`,
+`//opensovd-ffi:c_api` and `//opensovd-ffi:cpp_api`. There are no Bazel test
+targets. Tests run through Cargo, see the
 [Testing guide](docs/testing.md).
 
 ## Build Configuration
