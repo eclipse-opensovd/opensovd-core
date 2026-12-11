@@ -8,6 +8,7 @@ use std::fmt;
 pub use app::App;
 pub use area::Area;
 pub use component::Component;
+pub use origin::{Origin, RemoteOrigin};
 pub use path::{
     AppPath, AreaPath, ComponentPath, EntityKind, EntityPath, FunctionPath, InvalidPath,
 };
@@ -15,6 +16,7 @@ pub use path::{
 mod app;
 mod area;
 mod component;
+mod origin;
 mod path;
 
 impl fmt::Display for EntityKind {

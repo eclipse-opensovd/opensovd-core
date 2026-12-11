@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use crate::bulkdata::BulkDataProvider;
 use crate::data::DataProvider;
-use crate::entity::EntityRef;
+use crate::entity::{EntityRef, Origin};
 use crate::faults::FaultProvider;
 use crate::log::LogProvider;
 use crate::updates::FromRequest;
@@ -18,7 +18,9 @@ use crate::{ToModel, UpdateDescriptor, UpdateProvider, Updates};
 pub struct Component {
     entity_ref: EntityRef,
     name: String,
+    origin: Origin,
     area_id: Option<String>,
+    parent_id: Option<String>,
     metadata: HashMap<String, String>,
     tags: Vec<String>,
     translation_id: Option<String>,
@@ -34,7 +36,9 @@ impl fmt::Debug for Component {
         f.debug_struct("Component")
             .field("entity_ref", &self.entity_ref)
             .field("name", &self.name)
+            .field("origin", &self.origin)
             .field("area_id", &self.area_id)
+            .field("parent_id", &self.parent_id)
             .field("metadata", &self.metadata)
             .field("tags", &self.tags)
             .field("translation_id", &self.translation_id)
@@ -62,7 +66,9 @@ impl Component {
         Self {
             entity_ref: EntityRef::component(id),
             name: name.into(),
+            origin: Origin::Local,
             area_id: None,
+            parent_id: None,
             metadata: HashMap::new(),
             tags: Vec::new(),
             translation_id: None,
@@ -72,6 +78,13 @@ impl Component {
             log_provider: None,
             update_provider: None,
         }
+    }
+
+    /// Sets who owns the entity. Entities are local by default.
+    #[must_use]
+    pub fn with_origin(mut self, origin: Origin) -> Self {
+        self.origin = origin;
+        self
     }
 
     #[must_use]
@@ -136,6 +149,13 @@ impl Component {
         self.area_id = Some(area_id.into());
         self
     }
+
+    /// Makes this a subcomponent of the component with the given id.
+    #[must_use]
+    pub fn with_parent_id(mut self, parent_id: impl Into<String>) -> Self {
+        self.parent_id = Some(parent_id.into());
+        self
+    }
 }
 
 impl Component {
@@ -192,6 +212,19 @@ impl Component {
     #[must_use]
     pub fn area_id(&self) -> Option<&str> {
         self.area_id.as_deref()
+    }
+
+    /// Returns the id of the parent component, or `None` for a top-level
+    /// component.
+    #[must_use]
+    pub fn parent_id(&self) -> Option<&str> {
+        self.parent_id.as_deref()
+    }
+
+    /// Returns who owns the entity.
+    #[must_use]
+    pub const fn origin(&self) -> &Origin {
+        &self.origin
     }
 
     /// Returns a lightweight entity reference for this component.

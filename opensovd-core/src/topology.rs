@@ -16,7 +16,7 @@ use crate::ToModel;
 use crate::UpdateDescriptor;
 use crate::UpdateProvider;
 use crate::Updates;
-use crate::entity::{App, Area, Component, EntityRef};
+use crate::entity::{App, Area, Component, EntityKind, EntityRef, Origin};
 use crate::updates::FromRequest;
 
 /// Events emitted when the topology changes.
@@ -47,6 +47,36 @@ fn unindex(index: &mut HashMap<String, IndexSet<String>>, key: &str, id: &str) {
     }
 }
 
+/// Removes `entity` from the set of the owner of `origin`, if it is remote.
+fn unindex_owner(
+    index: &mut HashMap<String, IndexSet<EntityRef>>,
+    origin: &Origin,
+    entity: &EntityRef,
+) {
+    if let Some(owner) = origin.owner()
+        && let Some(set) = index.get_mut(owner)
+    {
+        set.shift_remove(entity);
+        if set.is_empty() {
+            index.remove(owner);
+        }
+    }
+}
+
+/// Adds `entity` to the set of the owner of `origin`, if it is remote.
+fn index_owner(
+    index: &mut HashMap<String, IndexSet<EntityRef>>,
+    origin: &Origin,
+    entity: &EntityRef,
+) {
+    if let Some(owner) = origin.owner() {
+        index
+            .entry(owner.to_owned())
+            .or_default()
+            .insert(entity.clone());
+    }
+}
+
 pub struct TopologyState {
     components: IndexMap<String, Component>,
     apps: IndexMap<String, App>,
@@ -57,6 +87,10 @@ pub struct TopologyState {
     components_by_area: HashMap<String, IndexSet<String>>,
     /// Area ID -> set of app IDs in that area
     apps_by_area: HashMap<String, IndexSet<String>>,
+    /// Parent component ID -> set of subcomponent IDs
+    subcomponents_by_parent: HashMap<String, IndexSet<String>>,
+    /// Owner ID -> entities of remote origin owned by it
+    entities_by_owner: HashMap<String, IndexSet<EntityRef>>,
     /// UpdateProvider at root level
     update_provider: Option<Updates>,
 }
@@ -70,14 +104,33 @@ impl TopologyState {
             apps_by_component: HashMap::new(),
             components_by_area: HashMap::new(),
             apps_by_area: HashMap::new(),
+            subcomponents_by_parent: HashMap::new(),
+            entities_by_owner: HashMap::new(),
             update_provider: None,
         }
     }
 
     fn insert_component(&mut self, id: String, component: Component) {
-        if let Some(old) = self.components.get(&id).and_then(Component::area_id) {
-            unindex(&mut self.components_by_area, old, &id);
+        if let Some(old) = self.components.get(&id) {
+            if let Some(area) = old.area_id() {
+                unindex(&mut self.components_by_area, area, &id);
+            }
+            if let Some(parent) = old.parent_id() {
+                unindex(&mut self.subcomponents_by_parent, parent, &id);
+            }
+            unindex_owner(&mut self.entities_by_owner, old.origin(), old.entity_ref());
         }
+        if let Some(parent) = component.parent_id() {
+            self.subcomponents_by_parent
+                .entry(parent.to_owned())
+                .or_default()
+                .insert(id.clone());
+        }
+        index_owner(
+            &mut self.entities_by_owner,
+            component.origin(),
+            component.entity_ref(),
+        );
         if let Some(area) = component.area_id() {
             self.components_by_area
                 .entry(area.to_owned())
@@ -92,6 +145,14 @@ impl TopologyState {
         if let Some(area) = removed.area_id() {
             unindex(&mut self.components_by_area, area, id);
         }
+        if let Some(parent) = removed.parent_id() {
+            unindex(&mut self.subcomponents_by_parent, parent, id);
+        }
+        unindex_owner(
+            &mut self.entities_by_owner,
+            removed.origin(),
+            removed.entity_ref(),
+        );
         Some(removed)
     }
 
@@ -103,7 +164,9 @@ impl TopologyState {
             if let Some(area) = old.area_id() {
                 unindex(&mut self.apps_by_area, area, &id);
             }
+            unindex_owner(&mut self.entities_by_owner, old.origin(), old.entity_ref());
         }
+        index_owner(&mut self.entities_by_owner, app.origin(), app.entity_ref());
         if let Some(comp) = app.component_id() {
             self.apps_by_component
                 .entry(comp.to_owned())
@@ -127,10 +190,23 @@ impl TopologyState {
         if let Some(area) = removed.area_id() {
             unindex(&mut self.apps_by_area, area, id);
         }
+        unindex_owner(
+            &mut self.entities_by_owner,
+            removed.origin(),
+            removed.entity_ref(),
+        );
         Some(removed)
     }
 
     fn insert_area(&mut self, id: String, area: Area) {
+        if let Some(old) = self.areas.get(&id) {
+            unindex_owner(&mut self.entities_by_owner, old.origin(), old.entity_ref());
+        }
+        index_owner(
+            &mut self.entities_by_owner,
+            area.origin(),
+            area.entity_ref(),
+        );
         self.areas.insert(id, area);
     }
 
@@ -138,6 +214,11 @@ impl TopologyState {
         let removed = self.areas.shift_remove(id)?;
         self.components_by_area.remove(id);
         self.apps_by_area.remove(id);
+        unindex_owner(
+            &mut self.entities_by_owner,
+            removed.origin(),
+            removed.entity_ref(),
+        );
         Some(removed)
     }
 
@@ -241,6 +322,57 @@ impl TopologyState {
             .into_iter()
             .flatten()
             .filter_map(|id| self.apps.get(id))
+    }
+
+    /// Queries the direct subcomponents of a component.
+    pub fn subcomponents_of(&self, parent_id: &str) -> impl Iterator<Item = &Component> {
+        self.subcomponents_by_parent
+            .get(parent_id)
+            .into_iter()
+            .flatten()
+            .filter_map(|id| self.components.get(id))
+    }
+
+    /// Gets the parent of a component, or `None` for a top-level component.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TopologyError::NotFound`] if the component does not exist.
+    pub fn parent_of_component(&self, component_id: &str) -> Result<Option<&Component>> {
+        let component = self.get_component(component_id)?;
+        let Some(parent_id) = component.parent_id() else {
+            return Ok(None);
+        };
+        Ok(self.components.get(parent_id))
+    }
+
+    /// Gets the origin of an entity.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TopologyError::NotFound`] if the entity does not exist.
+    pub fn origin_of(&self, entity: &EntityRef) -> Result<&Origin> {
+        let origin = match entity.kind() {
+            EntityKind::Component => self.components.get(entity.id()).map(Component::origin),
+            EntityKind::App => self.apps.get(entity.id()).map(App::origin),
+            EntityKind::Area => self.areas.get(entity.id()).map(Area::origin),
+            EntityKind::Function | EntityKind::Server => None,
+        };
+        origin.ok_or_else(|| TopologyError::NotFound(entity.clone()))
+    }
+
+    /// Gets the owner of an entity, or `None` if the entity is local.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TopologyError::NotFound`] if the entity does not exist.
+    pub fn owner_of(&self, entity: &EntityRef) -> Result<Option<&str>> {
+        self.origin_of(entity).map(Origin::owner)
+    }
+
+    /// Queries all entities owned by an upstream.
+    pub fn entities_of_owner(&self, owner: &str) -> impl Iterator<Item = &EntityRef> {
+        self.entities_by_owner.get(owner).into_iter().flatten()
     }
 
     /// Gets the component that hosts a given app (the "is-located-on" relationship).
@@ -475,7 +607,6 @@ impl Default for Topology {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::EntityKind;
 
     #[tokio::test]
     async fn test_topology_empty() {
@@ -847,5 +978,151 @@ mod tests {
         assert_eq!(topo.apps_of_component("ecu1").count(), 1);
         assert_eq!(topo.apps_of_area("network").count(), 0);
         assert_eq!(topo.apps_of_area("powertrain").count(), 1);
+    }
+
+    fn remote(owner: &str, id: &str) -> Origin {
+        Origin::remote(
+            owner,
+            crate::entity::EntityPath::component(id).unwrap().into(),
+        )
+    }
+
+    #[tokio::test]
+    async fn test_owner_of() {
+        let topology = Topology::new();
+        {
+            let mut t = topology.write().await;
+            t.add_component(Component::new("local", "Local"));
+            t.add_component(Component::new("ecu", "ECU").with_origin(remote("up1", "ecu")));
+            t.add_app(App::new("diag", "Diag").with_origin(Origin::remote(
+                "up2",
+                crate::entity::EntityPath::app("diag").unwrap().into(),
+            )));
+            t.add_area(Area::new("zone", "Zone").with_origin(Origin::remote(
+                "up1",
+                crate::entity::EntityPath::area("zone").unwrap().into(),
+            )));
+        }
+
+        let topo = topology.read().await;
+        assert_eq!(topo.owner_of(&EntityRef::component("local")).unwrap(), None);
+        assert_eq!(
+            topo.owner_of(&EntityRef::component("ecu")).unwrap(),
+            Some("up1")
+        );
+        assert_eq!(topo.owner_of(&EntityRef::app("diag")).unwrap(), Some("up2"));
+        assert_eq!(
+            topo.owner_of(&EntityRef::area("zone")).unwrap(),
+            Some("up1")
+        );
+        assert!(matches!(
+            topo.owner_of(&EntityRef::component("missing")),
+            Err(TopologyError::NotFound(_))
+        ));
+        assert!(matches!(
+            topo.owner_of(&EntityRef::app("ecu")),
+            Err(TopologyError::NotFound(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn test_origin_keeps_gateway_and_owner_ids_apart() {
+        let topology = Topology::new();
+        topology
+            .write()
+            .await
+            .add_component(Component::new("up1-ecu", "ECU").with_origin(remote("up1", "ecu")));
+
+        let topo = topology.read().await;
+        let component = topo.get_component("up1-ecu").unwrap();
+        let Origin::Remote(origin) = component.origin() else {
+            panic!("expected remote");
+        };
+        assert_eq!(component.id(), "up1-ecu");
+        assert_eq!(origin.id(), "ecu");
+    }
+
+    #[tokio::test]
+    async fn test_entities_of_owner() {
+        let topology = Topology::new();
+        {
+            let mut t = topology.write().await;
+            t.add_component(Component::new("local", "Local"));
+            t.add_component(Component::new("a", "A").with_origin(remote("up1", "a")));
+            t.add_component(Component::new("b", "B").with_origin(remote("up1", "b")));
+            t.add_component(Component::new("c", "C").with_origin(remote("up2", "c")));
+        }
+
+        let topo = topology.read().await;
+        let up1: Vec<_> = topo.entities_of_owner("up1").cloned().collect();
+        assert_eq!(up1, [EntityRef::component("a"), EntityRef::component("b")]);
+        assert_eq!(topo.entities_of_owner("up2").count(), 1);
+        assert_eq!(topo.entities_of_owner("unknown").count(), 0);
+    }
+
+    #[tokio::test]
+    async fn test_owner_index_follows_overwrite_and_remove() {
+        let topology = Topology::new();
+        topology
+            .write()
+            .await
+            .add_component(Component::new("a", "A").with_origin(remote("up1", "a")));
+
+        topology
+            .write()
+            .await
+            .add_component(Component::new("a", "A").with_origin(remote("up2", "a")));
+        {
+            let topo = topology.read().await;
+            assert_eq!(topo.entities_of_owner("up1").count(), 0);
+            assert_eq!(topo.entities_of_owner("up2").count(), 1);
+        }
+
+        topology
+            .write()
+            .await
+            .add_component(Component::new("a", "A"));
+        assert_eq!(topology.read().await.entities_of_owner("up2").count(), 0);
+
+        {
+            let mut t = topology.write().await;
+            t.add_app(App::new("x", "X").with_origin(Origin::remote(
+                "up1",
+                crate::entity::EntityPath::app("x").unwrap().into(),
+            )));
+        }
+        topology.write().await.remove_app("x");
+        assert_eq!(topology.read().await.entities_of_owner("up1").count(), 0);
+    }
+
+    #[tokio::test]
+    async fn test_subcomponents() {
+        let topology = Topology::new();
+        {
+            let mut t = topology.write().await;
+            t.add_component(Component::new("cabin", "Cabin"));
+            t.add_component(Component::new("display", "Display").with_parent_id("cabin"));
+            t.add_component(Component::new("seat", "Seat").with_parent_id("cabin"));
+        }
+
+        let topo = topology.read().await;
+        let ids: Vec<_> = topo.subcomponents_of("cabin").map(Component::id).collect();
+        assert_eq!(ids, ["display", "seat"]);
+        assert_eq!(topo.subcomponents_of("display").count(), 0);
+        assert_eq!(
+            topo.parent_of_component("display")
+                .unwrap()
+                .map(Component::id),
+            Some("cabin")
+        );
+        assert!(topo.parent_of_component("cabin").unwrap().is_none());
+        assert!(matches!(
+            topo.parent_of_component("missing"),
+            Err(TopologyError::NotFound(_))
+        ));
+        drop(topo);
+
+        topology.write().await.remove_component("seat");
+        assert_eq!(topology.read().await.subcomponents_of("cabin").count(), 1);
     }
 }

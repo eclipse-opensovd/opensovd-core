@@ -21,7 +21,7 @@ pub use data::{
 };
 pub use entity::{
     App, AppPath, Area, AreaPath, Component, ComponentPath, EntityKind, EntityPath, EntityRef,
-    FunctionPath, InvalidPath,
+    FunctionPath, InvalidPath, Origin, RemoteOrigin,
 };
 pub use faults::{Fault, FaultDataError, FaultDetail, FaultError, FaultFilter, FaultProvider};
 pub use log::{

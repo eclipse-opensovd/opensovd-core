@@ -9,12 +9,13 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use crate::entity::EntityRef;
+use crate::entity::{EntityRef, Origin};
 
 /// Area entity representing a logical view of vehicle architecture
 pub struct Area {
     entity_ref: EntityRef,
     name: String,
+    origin: Origin,
     metadata: HashMap<String, String>,
     tags: Vec<String>,
     translation_id: Option<String>,
@@ -25,6 +26,7 @@ impl fmt::Debug for Area {
         f.debug_struct("Area")
             .field("entity_ref", &self.entity_ref)
             .field("name", &self.name)
+            .field("origin", &self.origin)
             .field("metadata", &self.metadata)
             .field("tags", &self.tags)
             .field("translation_id", &self.translation_id)
@@ -39,10 +41,18 @@ impl Area {
         Self {
             entity_ref: EntityRef::area(id),
             name: name.into(),
+            origin: Origin::Local,
             metadata: HashMap::new(),
             tags: Vec::new(),
             translation_id: None,
         }
+    }
+
+    /// Sets who owns the entity. Entities are local by default.
+    #[must_use]
+    pub fn with_origin(mut self, origin: Origin) -> Self {
+        self.origin = origin;
+        self
     }
 
     /// Set metadata
@@ -94,6 +104,12 @@ impl Area {
     #[must_use]
     pub fn translation_id(&self) -> Option<&str> {
         self.translation_id.as_deref()
+    }
+
+    /// Returns who owns the entity.
+    #[must_use]
+    pub const fn origin(&self) -> &Origin {
+        &self.origin
     }
 
     /// Returns a lightweight entity reference for this area.

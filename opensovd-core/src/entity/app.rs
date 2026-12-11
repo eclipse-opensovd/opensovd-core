@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use crate::bulkdata::BulkDataProvider;
 use crate::data::DataProvider;
-use crate::entity::EntityRef;
+use crate::entity::{EntityRef, Origin};
 use crate::faults::FaultProvider;
 use crate::log::LogProvider;
 use crate::updates::FromRequest;
@@ -18,6 +18,7 @@ use crate::{ToModel, UpdateDescriptor, UpdateProvider, Updates};
 pub struct App {
     entity_ref: EntityRef,
     name: String,
+    origin: Origin,
     component_id: Option<String>,
     area_id: Option<String>,
     metadata: HashMap<String, String>,
@@ -35,6 +36,7 @@ impl fmt::Debug for App {
         f.debug_struct("App")
             .field("entity_ref", &self.entity_ref)
             .field("name", &self.name)
+            .field("origin", &self.origin)
             .field("component_id", &self.component_id)
             .field("area_id", &self.area_id)
             .field("metadata", &self.metadata)
@@ -64,6 +66,7 @@ impl App {
         Self {
             entity_ref: EntityRef::app(id),
             name: name.into(),
+            origin: Origin::Local,
             component_id: None,
             area_id: None,
             metadata: HashMap::new(),
@@ -75,6 +78,13 @@ impl App {
             log_provider: None,
             update_provider: None,
         }
+    }
+
+    /// Sets who owns the entity. Entities are local by default.
+    #[must_use]
+    pub fn with_origin(mut self, origin: Origin) -> Self {
+        self.origin = origin;
+        self
     }
 
     #[must_use]
@@ -210,6 +220,12 @@ impl App {
     #[must_use]
     pub fn area_id(&self) -> Option<&str> {
         self.area_id.as_deref()
+    }
+
+    /// Returns who owns the entity.
+    #[must_use]
+    pub const fn origin(&self) -> &Origin {
+        &self.origin
     }
 
     /// Returns a lightweight entity reference for this app.
