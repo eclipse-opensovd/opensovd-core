@@ -97,7 +97,7 @@ request_timeout = 0
 
     #[test]
     fn an_empty_file_has_no_upstreams() {
-        assert!(UpstreamFile::parse("").unwrap().upstream.is_empty());
+        assert_eq!(UpstreamFile::parse("").unwrap(), UpstreamFile::default());
     }
 
     #[test]

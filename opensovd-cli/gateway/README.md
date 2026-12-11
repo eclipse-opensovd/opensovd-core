@@ -117,9 +117,27 @@ With several upstreams, by repeating `--upstream-url` or separating the URLs by 
 | Option                  | Description                                                                 |
 |-------------------------|-----------------------------------------------------------------------------|
 | `--upstream-url`             | Base URL of an upstream API, `http://` or `unix:<socket>[:<base path>]`, repeatable or comma-separated (`SOVD_UPSTREAM_URL`, comma-separated only) |
+| `--upstream-config`          | TOML file that lists the upstreams instead of `--upstream-url`, see [Upstream configuration file](#upstream-configuration-file) (`SOVD_UPSTREAM_CONFIG`) |
 | `--upstream-connect-timeout` | Seconds to wait for a connection to the upstream, default 5 (`SOVD_UPSTREAM_CONNECT_TIMEOUT`) |
 | `--upstream-discovery-timeout` | Seconds an upstream gets to answer `/`, `/components` and `/apps`, and the look for the owner of an entity, default 5 (`SOVD_UPSTREAM_DISCOVERY_TIMEOUT`). Other requests have `--upstream-request-timeout` |
 | `--upstream-request-timeout` | Seconds an upstream gets for the head of its response to a forwarded request, including sending the request body, default 60, 0 for none (`SOVD_UPSTREAM_REQUEST_TIMEOUT`). Without it in time the gateway answers **504** with the `server-unavailable` vendor code. A response body that follows, such as server-sent events, is not cut |
+
+#### Upstream configuration file
+
+`--upstream-config <file>` reads the upstreams from a TOML file instead of `--upstream-url`, and the two cannot be combined. Each `[[upstream]]` table is one upstream, and their order in the file is the order of the upstreams, which decides between equal entity ids as described above.
+
+```toml
+[[upstream]]
+url = "http://localhost:20002/vehicle/v15"
+
+[[upstream]]
+url = "unix:///run/other.sock:/sovd"
+connect_timeout = 2
+discovery_timeout = 3
+request_timeout = 0
+```
+
+`url` is required and takes the same values as `--upstream-url`. The timeouts are optional, in seconds, and replace `--upstream-connect-timeout`, `--upstream-discovery-timeout` and `--upstream-request-timeout` for that upstream, which still apply to the upstreams that leave them out. As for the option, a `request_timeout` of 0 means none. Unknown keys, a missing `url` and a timeout that is no whole number of seconds are errors at startup, as is an upstream given twice.
 
 ### Auth Options
 

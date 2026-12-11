@@ -3,7 +3,6 @@
 
 //! Command-line interface definitions.
 
-#[cfg(unix)]
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -11,6 +10,7 @@ use anyhow::Context;
 use clap::{Args, Parser};
 use http::Uri;
 use libcli::ServerArgs;
+use opensovd_server::UpstreamFile;
 
 pub const ABOUT: &str = "OpenSOVD Gateway Server";
 const UPSTREAM_HEADING: &str = "Upstream Options";
@@ -124,6 +124,20 @@ pub struct UpstreamArgs {
     )]
     pub upstream_url: Vec<String>,
 
+    /// TOML file that lists the upstreams instead of --upstream-url, in the
+    /// order of its [[upstream]] tables, each with a `url` and optionally
+    /// `connect_timeout`, `discovery_timeout` and `request_timeout` in
+    /// seconds, which replace the --upstream-*-timeout options for that
+    /// upstream. The options apply to the upstreams that leave a timeout out.
+    #[arg(
+        help_heading = UPSTREAM_HEADING,
+        long = "upstream-config",
+        value_name = "FILE",
+        env = "SOVD_UPSTREAM_CONFIG",
+        conflicts_with = "upstream_url"
+    )]
+    pub upstream_config: Option<PathBuf>,
+
     /// Timeout for connecting to the upstream.
     #[arg(
         help_heading = UPSTREAM_HEADING,
@@ -166,15 +180,21 @@ pub struct UpstreamArgs {
 
 /// The upstreams of validated [`UpstreamArgs`].
 pub struct UpstreamConfig {
-    /// The upstreams, in the order of `--upstream-url`, which decides between
-    /// equal entity ids and makes the first take what has a single answer.
-    pub upstreams: Vec<Endpoint>,
-    /// How long to wait for a connection to an upstream.
+    /// The upstreams, in the order of `--upstream-url` or of the file, which
+    /// decides between equal entity ids and makes the first take what has a
+    /// single answer.
+    pub upstreams: Vec<UpstreamSpec>,
+}
+
+/// An upstream with its timeouts.
+pub struct UpstreamSpec {
+    pub endpoint: Endpoint,
+    /// How long to wait for a connection to the upstream.
     pub connect_timeout: Duration,
-    /// How long an upstream gets to answer what the gateway asks to find out
+    /// How long the upstream gets to answer what the gateway asks to find out
     /// what it has.
     pub discovery_timeout: Duration,
-    /// How long an upstream gets for the head of its response to a forwarded
+    /// How long the upstream gets for the head of its response to a forwarded
     /// request, none for no limit.
     pub request_timeout: Option<Duration>,
 }
@@ -213,20 +233,81 @@ impl UpstreamArgs {
     ///
     /// Returns an error naming the option whose value is invalid.
     pub fn config(&self) -> anyhow::Result<UpstreamConfig> {
-        let urls = upstream_urls(&self.upstream_url)?;
+        let upstreams = match &self.upstream_config {
+            Some(path) => self.file_upstreams(path)?,
+            None => self.url_upstreams()?,
+        };
         // The same upstream twice would take a vehicle lock twice.
-        for (at, url) in urls.iter().enumerate() {
+        for (at, upstream) in upstreams.iter().enumerate() {
+            let url = &upstream.endpoint;
             anyhow::ensure!(
-                !urls.iter().take(at).any(|before| same_url(before, url)),
-                "--upstream-url {url} is given more than once"
+                !upstreams
+                    .iter()
+                    .take(at)
+                    .any(|before| same_url(&before.endpoint, url)),
+                "{} {url} is given more than once",
+                self.upstream_config
+                    .as_ref()
+                    .map_or("--upstream-url".to_owned(), |path| format!(
+                        "--upstream-config {}:",
+                        path.display()
+                    ))
             );
         }
-        Ok(UpstreamConfig {
-            upstreams: urls,
-            connect_timeout: Duration::from_secs(self.upstream_connect_timeout),
-            discovery_timeout: Duration::from_secs(self.upstream_discovery_timeout),
-            request_timeout: self.request_timeout(),
-        })
+        Ok(UpstreamConfig { upstreams })
+    }
+
+    fn url_upstreams(&self) -> anyhow::Result<Vec<UpstreamSpec>> {
+        Ok(upstream_urls(&self.upstream_url)?
+            .into_iter()
+            .map(|endpoint| self.spec(endpoint, None, None, None))
+            .collect())
+    }
+
+    fn file_upstreams(&self, path: &std::path::Path) -> anyhow::Result<Vec<UpstreamSpec>> {
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("cannot read --upstream-config {}", path.display()))?;
+        let file = UpstreamFile::parse(&text)
+            .with_context(|| format!("invalid --upstream-config {}", path.display()))?;
+        file.upstream
+            .iter()
+            .enumerate()
+            .map(|(at, upstream)| {
+                let endpoint = upstream_url(&upstream.url).with_context(|| {
+                    format!(
+                        "invalid upstream {} in {}",
+                        at.saturating_add(1),
+                        path.display()
+                    )
+                })?;
+                Ok(self.spec(
+                    endpoint,
+                    upstream.connect_timeout,
+                    upstream.discovery_timeout,
+                    upstream.request_timeout,
+                ))
+            })
+            .collect()
+    }
+
+    /// An upstream with the timeouts given, in seconds, and the options for
+    /// the others.
+    fn spec(
+        &self,
+        endpoint: Endpoint,
+        connect: Option<u64>,
+        discovery: Option<u64>,
+        request: Option<u64>,
+    ) -> UpstreamSpec {
+        let request = request.unwrap_or(self.upstream_request_timeout);
+        UpstreamSpec {
+            endpoint,
+            connect_timeout: Duration::from_secs(connect.unwrap_or(self.upstream_connect_timeout)),
+            discovery_timeout: Duration::from_secs(
+                discovery.unwrap_or(self.upstream_discovery_timeout),
+            ),
+            request_timeout: (request != 0).then(|| Duration::from_secs(request)),
+        }
     }
 
     /// The timeout of `--upstream-request-timeout`, none for 0.
@@ -550,6 +631,7 @@ mod tests {
         let config = |urls: &[&str]| {
             UpstreamArgs {
                 upstream_url: urls.iter().map(ToString::to_string).collect(),
+                upstream_config: None,
                 upstream_connect_timeout: 5,
                 upstream_discovery_timeout: 5,
                 upstream_request_timeout: 60,
@@ -563,5 +645,78 @@ mod tests {
             error.to_string(),
             "--upstream-url http://A:1/x/ is given more than once"
         );
+    }
+
+    #[test]
+    fn the_config_file_and_upstream_urls_exclude_each_other() {
+        let parse = |args: &[&str]| try_parse_from(["gateway"].iter().chain(args));
+
+        assert!(parse(&["--upstream-config", "u.toml"]).is_ok());
+        let error = parse(&[
+            "--upstream-config",
+            "u.toml",
+            "--upstream-url",
+            "http://a:1/x",
+        ])
+        .err()
+        .unwrap();
+        assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
+    }
+
+    fn file_config(name: &str, text: &str) -> anyhow::Result<UpstreamConfig> {
+        let path = std::env::temp_dir().join(format!("{}-{name}.toml", std::process::id()));
+        std::fs::write(&path, text)?;
+        let cli = try_parse_from([
+            OsStr::new("gateway"),
+            OsStr::new("--upstream-config"),
+            path.as_os_str(),
+        ]);
+        let config = cli?.upstream.config();
+        std::fs::remove_file(&path)?;
+        config
+    }
+
+    #[test]
+    fn the_config_file_overrides_timeouts_per_upstream_in_file_order() {
+        let config = file_config(
+            "order",
+            "[[upstream]]\nurl = \"http://b:2/x\"\nconnect_timeout = 1\n\n\
+             [[upstream]]\nurl = \"http://a:1/x\"\nrequest_timeout = 0\ndiscovery_timeout = 7\n",
+        )
+        .unwrap();
+
+        let [b, a] = &config.upstreams[..] else {
+            panic!("two upstreams")
+        };
+        assert_eq!(b.endpoint.to_string(), "http://b:2/x");
+        assert_eq!(b.connect_timeout, Duration::from_secs(1));
+        assert_eq!(b.discovery_timeout, Duration::from_secs(5));
+        assert_eq!(b.request_timeout, Some(Duration::from_secs(60)));
+        assert_eq!(a.endpoint.to_string(), "http://a:1/x");
+        assert_eq!(a.connect_timeout, Duration::from_secs(5));
+        assert_eq!(a.discovery_timeout, Duration::from_secs(7));
+        assert_eq!(a.request_timeout, None);
+    }
+
+    #[test]
+    fn a_bad_config_file_is_refused() {
+        let error =
+            |name: &str, text: &str| format!("{:#}", file_config(name, text).err().unwrap());
+
+        assert!(error("unknown", "[[upstream]]\nurl = \"http://a:1\"\nx = 1\n").contains('x'));
+        assert!(error("nourl", "[[upstream]]\n").contains("url"));
+        assert!(error("scheme", "[[upstream]]\nurl = \"https://a:1\"\n").contains("upstream 1"));
+        assert!(
+            error(
+                "twice",
+                "[[upstream]]\nurl = \"http://a:1/x\"\n[[upstream]]\nurl = \"http://A:1/x/\"\n"
+            )
+            .contains("more than once")
+        );
+        let missing = try_parse_from(["gateway", "--upstream-config", "/nonexistent/u.toml"])
+            .unwrap()
+            .upstream
+            .config();
+        assert!(missing.is_err());
     }
 }

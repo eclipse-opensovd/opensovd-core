@@ -299,6 +299,7 @@ fn create_federation(
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsStr;
     use std::net::SocketAddr;
 
     use opensovd_core::Component;
@@ -622,6 +623,106 @@ mod tests {
             .unwrap();
         upstream_stop.send(()).unwrap();
         tokio::time::timeout(Duration::from_secs(5), upstream_task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    }
+
+    async fn start_upstream(
+        id: &str,
+    ) -> (
+        SocketAddr,
+        oneshot::Sender<()>,
+        tokio::task::JoinHandle<Result<(), std::io::Error>>,
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let topology = Topology::default();
+        topology.write().await.add_component(Component::new(id, id));
+        let (stop, stopped) = oneshot::channel();
+        let server = Server::builder()
+            .listener(listener)
+            .base_uri(format!("http://{address}/remote"))
+            .unwrap()
+            .topology(topology)
+            .shutdown(async {
+                let _ = stopped.await;
+            })
+            .build()
+            .unwrap();
+        (
+            address,
+            stop,
+            tokio::spawn(async move { server.serve().await }),
+        )
+    }
+
+    #[tokio::test]
+    async fn upstreams_come_from_the_config_file() {
+        let (first, first_stop, first_task) = start_upstream("first").await;
+        let (second, second_stop, second_task) = start_upstream("second").await;
+        let file =
+            std::env::temp_dir().join(format!("gateway-upstreams-{}.toml", std::process::id()));
+        std::fs::write(
+            &file,
+            format!(
+                "[[upstream]]\nurl = \"http://{first}/remote/v1\"\n\n\
+                 [[upstream]]\nurl = \"http://{second}/remote/v1\"\nrequest_timeout = 0\n"
+            ),
+        )
+        .unwrap();
+
+        let reservation = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = reservation.local_addr().unwrap();
+        let url = format!("http://{address}/sovd");
+        let cli = cli::try_parse_from([
+            OsStr::new("gateway"),
+            OsStr::new("--url"),
+            OsStr::new(&url),
+            OsStr::new("--upstream-config"),
+            file.as_os_str(),
+        ])
+        .unwrap();
+        let (stop, stopped) = oneshot::channel();
+        drop(reservation);
+        let task = tokio::spawn(
+            Gateway::new(cli)
+                .topology(Topology::default())
+                .shutdown(async {
+                    let _ = stopped.await;
+                })
+                .run(),
+        );
+        let components = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Ok(mut stream) = tokio::net::TcpStream::connect(address).await {
+                    stream.write_all(b"GET /sovd/v1/components HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").await.unwrap();
+                    let mut response = Vec::new();
+                    stream.read_to_end(&mut response).await.unwrap();
+                    break String::from_utf8(response).unwrap();
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("gateway started");
+        std::fs::remove_file(&file).unwrap();
+        assert!(components.starts_with("HTTP/1.1 200"), "{components}");
+        assert!(components.contains("\"id\":\"first\""), "{components}");
+        assert!(components.contains("\"id\":\"second\""), "{components}");
+
+        stop.send(()).unwrap();
+        first_stop.send(()).unwrap();
+        second_stop.send(()).unwrap();
+        for task in [first_task, second_task] {
+            tokio::time::timeout(Duration::from_secs(5), task)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+        }
+        tokio::time::timeout(Duration::from_secs(5), task)
             .await
             .unwrap()
             .unwrap()

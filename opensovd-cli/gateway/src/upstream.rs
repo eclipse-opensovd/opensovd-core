@@ -19,20 +19,21 @@ pub fn configured(config: &UpstreamConfig) -> anyhow::Result<Vec<Upstream>> {
         .upstreams
         .iter()
         .enumerate()
-        .map(|(index, endpoint)| {
+        .map(|(index, upstream)| {
             let routes = routes(index == 0);
+            let endpoint = &upstream.endpoint;
             tracing::debug!(target: "forwarding", ?routes, "{endpoint}");
             let proxy = match endpoint {
-                Endpoint::Tcp(url) => UpstreamProxy::new(url, config.connect_timeout)?,
+                Endpoint::Tcp(url) => UpstreamProxy::new(url, upstream.connect_timeout)?,
                 #[cfg(unix)]
                 Endpoint::UnixSocket { socket, base } => {
-                    UpstreamProxy::unix_socket(socket, base, config.connect_timeout)
+                    UpstreamProxy::unix_socket(socket, base, upstream.connect_timeout)
                 }
             };
-            let proxy = proxy.request_timeout(config.request_timeout);
+            let proxy = proxy.request_timeout(upstream.request_timeout);
             Ok(Upstream::new(proxy.into_service())
                 .routes(routes)
-                .discovery_timeout(config.discovery_timeout))
+                .discovery_timeout(upstream.discovery_timeout))
         })
         .collect()
 }
