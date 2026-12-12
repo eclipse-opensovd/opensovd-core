@@ -42,6 +42,9 @@ Examples:
 
   # Custom base URI path
   opensovd-gateway --url http://localhost:7690/api/sovd
+
+  # Behind a reverse proxy at 10.0.0.1
+  opensovd-gateway --url http://0.0.0.0:8080/sovd --trusted-proxy 10.0.0.1
 ",
         #[cfg(unix)]
         "

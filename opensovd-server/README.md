@@ -34,6 +34,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+## Behind a reverse proxy
+
+Links and `Location` headers use the `Host` header and the scheme of the base URI. To name the client-facing host and scheme instead, list the proxies with `ServerBuilder::trusted_proxies` (IP addresses or CIDRs):
+
+```rust,ignore
+Server::builder().trusted_proxies(["10.0.0.0/8".parse()?])
+```
+
+Requests from these peers set the host from `host=` of the last `Forwarded` element, else the last `X-Forwarded-Host`, and the scheme from `proto=`, else the last `X-Forwarded-Proto`. Invalid values fall back to `Host` and the configured scheme. Trusted proxies must append their values to incoming forwarding headers, not prepend them. The mount path always comes from the base URI. By default no proxy is trusted and the headers are ignored; a Unix socket peer is never trusted.
+
 ## Contributing
 
 See [CONTRIBUTING.md](../CONTRIBUTING.md) for guidelines.
