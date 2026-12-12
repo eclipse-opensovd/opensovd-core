@@ -1,0 +1,32 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Contributors to the Eclipse Foundation
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "opensovd-ffi"
+version.workspace = true
+description = "C ABI and C++17 binding for OpenSOVD data providers"
+edition.workspace = true
+license.workspace = true
+readme = "README.md"
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+opensovd-core = { workspace = true }
+opensovd-models = { workspace = true }
+opensovd-providers = { workspace = true }
+async-trait = { workspace = true }
+serde_json = { workspace = true, features = ["std"] }
+tokio = { workspace = true, features = ["sync", "time"] }
+
+[dev-dependencies]
+opensovd-server = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread"] }
+
+# Compiles the C and C++ test components; nothing of it ends up in the library.
+[build-dependencies]
+cc = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,45 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Contributors to the Eclipse Foundation
+# SPDX-License-Identifier: Apache-2.0
+
+load("@rules_cc//cc:defs.bzl", "cc_library")
+load("//bazel:rust_crate.bzl", "workspace_rust_library")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["Cargo.toml"])
+
+# For the Rust host, which links Core and defines the C ABI symbols.
+workspace_rust_library(
+    name = "opensovd_ffi",
+    srcs = glob(["src/**/*.rs"]),
+    crate_deps = [
+        "serde_json",
+        "tokio",
+    ],
+    crate_name = "opensovd_ffi",
+    crate_root = "src/lib.rs",
+    proc_macro_crate_deps = [
+        "async-trait",
+    ],
+    version = "0.1.1",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//opensovd-core:opensovd_core",
+        "//opensovd-models:opensovd_models",
+        "//opensovd-providers:opensovd_providers",
+    ],
+)
+
+# Headers only: components resolve the symbols against :opensovd_ffi in the host.
+cc_library(
+    name = "c_api",
+    hdrs = ["include/opensovd.h"],
+    includes = ["include"],
+)
+
+cc_library(
+    name = "cpp_api",
+    hdrs = ["include/opensovd.hpp"],
+    includes = ["include"],
+    deps = [":c_api"],
+)
