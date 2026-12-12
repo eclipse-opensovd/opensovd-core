@@ -209,7 +209,7 @@ impl ReadableDataResource for Resource {
 }
 
 // Core's DataError has no variants for busy, timeout or domain errors yet
-// (opensovd-core#288), so every failure is Internal and keeps its cause in the message.
+// (opensovd-core#288), so these failures are Internal and keep their cause in the message.
 fn internal(message: impl Into<String>) -> DataError {
     DataError::Internal(message.into())
 }
