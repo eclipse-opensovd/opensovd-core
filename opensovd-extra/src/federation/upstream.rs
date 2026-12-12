@@ -226,7 +226,7 @@ impl Upstream {
 
 impl Upstream {
     /// The items of the list `collection` of the upstream, or none if it has
-    /// no such list and `optional`.
+    /// no such list (404 or 501) and `optional`.
     async fn list(
         &self,
         collection: &str,
@@ -245,7 +245,7 @@ impl Upstream {
             .await
             .map_err(|_| OwnerError::new(format!("no answer for /{collection} in time")))?;
         let status = response.status();
-        if optional && status == StatusCode::NOT_FOUND {
+        if optional && matches!(status, StatusCode::NOT_FOUND | StatusCode::NOT_IMPLEMENTED) {
             return Ok(Vec::new());
         }
         if !status.is_success() {

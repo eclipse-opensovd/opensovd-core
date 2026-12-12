@@ -139,7 +139,10 @@ use opensovd_extra::{Federation, Upstream, UpstreamProxy};
 let base = "http://cda:20002/vehicle/v15".parse()?;
 let proxy = UpstreamProxy::new(&base, Duration::from_secs(5))?;
 let upstream = Upstream::new(proxy.into_service());
-let layer = Federation::new(vec![upstream], topology)?.into_layer();
+let federation = Federation::new(vec![upstream], topology)?;
+// Takes the upstream's entities into the topology; call it again to refresh them.
+federation.sync().await;
+let layer = federation.into_layer();
 // Install `layer` with `ServerBuilder::inner_layer`, which puts it inside auth.
 ```
 

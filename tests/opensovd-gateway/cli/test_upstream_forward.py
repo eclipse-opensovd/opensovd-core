@@ -45,6 +45,10 @@ _CDA_JSON = {
 }
 
 
+# The lists the CDA does not have; the gateway asks for them to know its entities.
+_CDA_NO_LISTS = ("/vehicle/v15/apps", "/vehicle/v15/areas")
+
+
 class _MockCda(BaseHTTPRequestHandler):
     """Records each request and answers 202 with a binary body and a Location."""
 
@@ -54,6 +58,14 @@ class _MockCda(BaseHTTPRequestHandler):
         length = int(self.headers.get("content-length") or 0)
         body = self.rfile.read(length) if length else b""
         type(self).seen.append((self.command, self.path, body))
+        if self.path in _CDA_NO_LISTS:
+            payload = b"{}"
+            self.send_response(404)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
         if self.path in _CDA_JSON:
             payload = json.dumps(_CDA_JSON[self.path]).encode()
             self.send_response(200)
@@ -169,9 +181,12 @@ def test_the_api_root_combines_the_gateway_and_the_cda(client):
 def test_discovery_walks_from_the_list_to_the_cda_through_the_gateway(client):
     listed = client.get("/v1/components").json()["items"]
     assert [item["id"] for item in listed] == ["ecu", "gateway", "flxc1000"]
+    # the gateway lists from its topology and does not ask the CDA
+    assert _MockCda.seen == []
 
     href = listed[-1]["href"]
     assert href == f"{client.base_url}/v1/components/flxc1000"
     capabilities = client.http.get(href).json()
 
     assert capabilities["faults"] == f"{client.base_url}/v1/components/flxc1000/faults"
+
