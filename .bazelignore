@@ -4,3 +4,4 @@ dist
 .devenv
 .pytest_cache
 bazel-*
+tests/bazel_consumer
