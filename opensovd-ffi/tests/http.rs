@@ -10,7 +10,7 @@ use std::ffi::c_int;
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use opensovd_core::{Component, DataProvider};
+use opensovd_core::{Component, DataError, DataProvider};
 use opensovd_ffi::{OpensovdRegistry, Registry};
 use opensovd_providers::data::DataProviderBuilder;
 use opensovd_server::{Server, Topology};
@@ -90,10 +90,14 @@ async fn c_component() {
         .unwrap();
     let error = provider.data_read("out-of-range", false).await.unwrap_err();
     assert_eq!(error.to_string(), "internal error: reader error 0x31");
+    assert!(matches!(
+        provider.data_read("not-found", false).await,
+        Err(DataError::NotFound(_))
+    ));
     drop((registry, provider));
     assert_eq!(
         unsafe { c_consumer_released() },
-        2,
+        3,
         "dropping the provider releases each reader"
     );
 
@@ -110,6 +114,7 @@ async fn c_component() {
         (200, &json!({"type": "object"}))
     );
     assert_eq!(get(addr, "c-app/data/out-of-range").await.0, 500);
+    assert_eq!(get(addr, "c-app/data/not-found").await.0, 404);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -121,6 +126,7 @@ async fn cpp_component() {
     let (status, body) = get(addr, "cpp-app/data/version").await;
     assert_eq!((status, &body["data"]), (200, &json!({"value": "2"})));
     assert_eq!(get(addr, "cpp-app/data/throwing").await.0, 500);
+    assert_eq!(get(addr, "cpp-app/data/not-found").await.0, 404);
 
     let first = tokio::spawn(get(addr, "cpp-app/data/held"));
     wait_until(|| unsafe { cpp_consumer_held_started() } == 1).await;

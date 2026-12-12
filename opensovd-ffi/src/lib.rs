@@ -39,6 +39,8 @@ pub const OPENSOVD_READ_ERROR: OpensovdReadStatus = 1;
 pub const OPENSOVD_READ_CANCELLED: OpensovdReadStatus = 2;
 pub const OPENSOVD_READ_FAILED: OpensovdReadStatus = 3;
 pub const OPENSOVD_READ_BUSY: OpensovdReadStatus = 4;
+/// The requested data was not found.
+pub const OPENSOVD_READ_NOT_FOUND: OpensovdReadStatus = 5;
 
 /// UTF-8 text, not necessarily NUL-terminated. `data` may be NULL if `len` is 0.
 #[repr(C)]
@@ -406,6 +408,7 @@ pub unsafe extern "C" fn opensovd_read_complete(
         OPENSOVD_READ_CANCELLED => (Err(internal("read cancelled")), OPENSOVD_OK),
         OPENSOVD_READ_FAILED => (Err(internal("read failed")), OPENSOVD_OK),
         OPENSOVD_READ_BUSY => (Err(internal("reader busy")), OPENSOVD_OK),
+        OPENSOVD_READ_NOT_FOUND => (Err(DataError::NotFound("reader data".into())), OPENSOVD_OK),
         _ => (Err(internal("read failed")), OPENSOVD_INVALID_ARGUMENT),
     };
     if let Some(sender) = request.take_reply() {

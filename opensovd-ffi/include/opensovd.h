@@ -131,6 +131,11 @@ typedef uint8_t opensovd_read_status;
 
 #define OPENSOVD_READ_BUSY 4
 
+/*
+ The requested data was not found.
+ */
+#define OPENSOVD_READ_NOT_FOUND 5
+
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus

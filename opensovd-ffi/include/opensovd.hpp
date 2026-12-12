@@ -27,6 +27,7 @@ enum class ReadStatus : opensovd_read_status {
     kCancelled = OPENSOVD_READ_CANCELLED,
     kFailed = OPENSOVD_READ_FAILED,
     kBusy = OPENSOVD_READ_BUSY,
+    kNotFound = OPENSOVD_READ_NOT_FOUND,
 };
 
 // Owns one started read. It is completed exactly once: explicitly, or as

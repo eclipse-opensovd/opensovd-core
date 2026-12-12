@@ -41,7 +41,7 @@ _Static_assert(sizeof(opensovd_status) == 1 && sizeof(opensovd_read_status) == 1
 _Static_assert(OPENSOVD_ABI_VERSION == 1, "ABI version");
 _Static_assert(OPENSOVD_OK == 0 && OPENSOVD_INVALID_ARGUMENT == 1 && OPENSOVD_ALREADY_REGISTERED == 2, "status");
 _Static_assert(OPENSOVD_READ_OK == 0 && OPENSOVD_READ_ERROR == 1 && OPENSOVD_READ_CANCELLED == 2 &&
-                   OPENSOVD_READ_FAILED == 3 && OPENSOVD_READ_BUSY == 4,
+                   OPENSOVD_READ_FAILED == 3 && OPENSOVD_READ_BUSY == 4 && OPENSOVD_READ_NOT_FOUND == 5,
                "read status");
 
 static int released;
@@ -61,6 +61,11 @@ static void read_version(void *context, opensovd_read_request *request) {
 static void read_out_of_range(void *context, opensovd_read_request *request) {
     (void)context;
     opensovd_read_complete(request, OPENSOVD_READ_ERROR, 0x31, NULL, 0);
+}
+
+static void read_not_found(void *context, opensovd_read_request *request) {
+    (void)context;
+    opensovd_read_complete(request, OPENSOVD_READ_NOT_FOUND, 0, NULL, 0);
 }
 
 static void release(void *context) { ++*(int *)context; }
@@ -96,6 +101,9 @@ int c_consumer_register(opensovd_registry *registry) {
     reader.start = read_out_of_range;
     reader.schema = text("");
     if (opensovd_data_register(registry, &reader) != OPENSOVD_OK) return 9;
+    reader.id = text("not-found");
+    reader.start = read_not_found;
+    if (opensovd_data_register(registry, &reader) != OPENSOVD_OK) return 11;
     if (opensovd_read_complete(NULL, OPENSOVD_READ_OK, 0, NULL, 0) != OPENSOVD_INVALID_ARGUMENT) return 10;
     return 0;
 }

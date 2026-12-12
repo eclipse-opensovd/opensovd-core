@@ -29,6 +29,11 @@ public:
     void Read(opensovd::ReadRequest) override { throw std::runtime_error("handler failed"); }
 };
 
+class NotFound final : public opensovd::DataReader {
+public:
+    void Read(opensovd::ReadRequest request) override { request.Fail(opensovd::ReadStatus::kNotFound); }
+};
+
 // Keeps reads pending until the test finishes or Core cancels them.
 class Held final : public opensovd::DataReader {
 public:
@@ -99,6 +104,7 @@ extern "C" int cpp_consumer_register(opensovd_registry* registry) {
     auto slow_options = Options("slow");
     slow_options.timeout_ms = 50;
     if (opensovd::Register(registry, slow_options, slow) != OPENSOVD_OK) return 5;
+    if (opensovd::Register(registry, Options("not-found"), std::make_shared<NotFound>()) != OPENSOVD_OK) return 6;
     return 0;
 }
 

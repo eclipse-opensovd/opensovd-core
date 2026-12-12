@@ -54,7 +54,7 @@ extern "C" void my_component_register(opensovd_registry* registry) {
 
 ## Errors
 
-Core's `DataError` has no variants for busy, timeout, cancellation or domain errors yet, see eclipse-opensovd/opensovd-core#288. Every failed read is therefore `DataError::Internal` (HTTP 500), with the cause in the message, for example `reader error 0x31` for `OPENSOVD_READ_ERROR` with code 0x31.
+Use `OPENSOVD_READ_NOT_FOUND` or `opensovd::ReadStatus::kNotFound` when the requested data is not available; it maps to `DataError::NotFound` (HTTP 404). Core's `DataError` has no variants for busy, timeout, cancellation or domain errors yet, see eclipse-opensovd/opensovd-core#288. Other failed reads map to `DataError::Internal` (HTTP 500), with the cause in the message, for example `reader error 0x31` for `OPENSOVD_READ_ERROR` with code 0x31.
 
 ## Checks
 
