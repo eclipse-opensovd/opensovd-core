@@ -115,11 +115,10 @@ pub struct UpstreamArgs {
     /// domain socket. The connect timeout, 5 seconds by default, limits
     /// connecting. The discovery timeout, 5 seconds by default, limits what
     /// the gateway asks an upstream to find out what it has: `/`,
-    /// `/components` and `/apps`, which it combines with its own, and, with
-    /// several upstreams, which of them has an entity. Without an answer in
-    /// time, the lists and `/` go on with the others, and the upstream
-    /// answers 504 for an entity no upstream before it has, as it may have
-    /// the entity.
+    /// `/components`, `/apps` and `/areas`, whose entities it lists as its
+    /// own, and `/`, which it combines with its own. Without an answer in
+    /// time, `/` goes on with the others and the upstream's entities stay as
+    /// they were.
     ///
     /// Requests the gateway does not serve itself go to the upstreams, and
     /// their responses are returned with their references to them pointing at
@@ -139,6 +138,21 @@ pub struct UpstreamArgs {
         env = "SOVD_UPSTREAM_CONFIG"
     )]
     pub upstream_config: Option<PathBuf>,
+
+    /// Seconds between two refreshes of the entities of all upstreams, which
+    /// the gateway lists as its own. The gateway asks the upstreams for them
+    /// at start, and again for a request that names an unknown entity, at
+    /// most once every few seconds. With 0, the default, there is no periodic
+    /// refresh: an entity that an upstream removes stays listed until one of
+    /// those refreshes.
+    #[arg(
+        help_heading = UPSTREAM_HEADING,
+        long = "upstream-refresh-interval",
+        value_name = "SECONDS",
+        env = "SOVD_UPSTREAM_REFRESH_INTERVAL",
+        default_value_t = 0
+    )]
+    pub upstream_refresh_interval: u64,
 }
 
 /// The upstreams of validated [`UpstreamArgs`].
@@ -146,6 +160,9 @@ pub struct UpstreamConfig {
     /// The upstreams, in the order of the file, which decides between equal
     /// entity ids and makes the first take what has a single answer.
     pub upstreams: Vec<UpstreamSpec>,
+    /// The time between two refreshes of the upstreams' entities, if they are
+    /// refreshed periodically.
+    pub refresh_interval: Option<Duration>,
 }
 
 /// An upstream with its timeouts.
@@ -196,6 +213,7 @@ impl UpstreamArgs {
         let Some(path) = &self.upstream_config else {
             return Ok(UpstreamConfig {
                 upstreams: Vec::new(),
+                refresh_interval: None,
             });
         };
         let file = path.display();
@@ -225,7 +243,12 @@ impl UpstreamArgs {
                 ),
             });
         }
-        Ok(UpstreamConfig { upstreams })
+        let refresh_interval = (self.upstream_refresh_interval > 0)
+            .then(|| Duration::from_secs(self.upstream_refresh_interval));
+        Ok(UpstreamConfig {
+            upstreams,
+            refresh_interval,
+        })
     }
 }
 

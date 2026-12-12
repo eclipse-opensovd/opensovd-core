@@ -58,6 +58,7 @@ mod layer;
 mod locks;
 mod merge;
 mod owners;
+mod sync;
 mod upstream;
 
 use layer::Routes;
@@ -243,6 +244,9 @@ pub struct Federation {
     /// `components/ecu`. It saves asking again, and is no source of truth: an
     /// entry that turns out wrong is dropped.
     owners: RwLock<HashMap<String, Upstream>>,
+    /// When the entities of the upstreams were last asked for, which limits
+    /// how often a request for an unknown entity asks again.
+    refreshed: tokio::sync::Mutex<Option<tokio::time::Instant>>,
 }
 
 /// Where a request goes.
@@ -281,7 +285,13 @@ impl Federation {
     /// # Errors
     ///
     /// Returns the route that has more.
-    pub fn new(upstreams: Vec<Upstream>, topology: Topology) -> Result<Self, SharedForwardRoute> {
+    pub fn new(
+        mut upstreams: Vec<Upstream>,
+        topology: Topology,
+    ) -> Result<Self, SharedForwardRoute> {
+        for (index, upstream) in upstreams.iter_mut().enumerate() {
+            upstream.id = format!("upstream-{index}");
+        }
         let contested = ForwardRoute::ALL.into_iter().find(|route| {
             !matches!(route, ForwardRoute::Entities | ForwardRoute::Locks)
                 && upstreams.iter().filter(|u| u.includes(*route)).count() > 1
@@ -292,6 +302,7 @@ impl Federation {
                 upstreams,
                 topology,
                 owners: RwLock::default(),
+                refreshed: tokio::sync::Mutex::default(),
             }),
         }
     }
@@ -366,9 +377,11 @@ impl Federation {
                 let held = {
                     let topology = topology.read().await;
                     if collection == COMPONENTS {
-                        topology.get_component(&id).is_ok()
+                        topology
+                            .get_component(&id)
+                            .is_ok_and(|c| c.origin().is_local())
                     } else {
-                        topology.get_app(&id).is_ok()
+                        topology.get_app(&id).is_ok_and(|a| a.origin().is_local())
                     }
                 };
                 if held {

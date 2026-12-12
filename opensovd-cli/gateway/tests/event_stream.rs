@@ -36,18 +36,34 @@ async fn read_until(stream: &mut (impl AsyncRead + Unpin), read: &mut Vec<u8>, e
     });
 }
 
-/// An upstream that answers its one request with an event stream, sends the
-/// first event, and the second and the end of the stream only once
-/// `release` is sent.
+/// An upstream that lists the component `ecu` for the gateway's sync, and
+/// answers the one request for the event stream with it: it sends the first
+/// event, and the second and the end of the stream only once `release` is
+/// sent.
 async fn upstream(listener: TcpListener, release: oneshot::Receiver<()>) {
-    let (mut stream, _) = listener.accept().await.unwrap();
-    let mut request = Vec::new();
-    read_until(&mut stream, &mut request, "\r\n\r\n").await;
-    let request = String::from_utf8(request).unwrap();
-    assert!(
-        request.starts_with("GET /vehicle/v15/components/ecu/x-events HTTP/1.1\r\n"),
-        "{request}"
-    );
+    loop {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        read_until(&mut stream, &mut request, "\r\n\r\n").await;
+        let request = String::from_utf8(request).unwrap();
+        if request.starts_with("GET /vehicle/v15/components/ecu/x-events HTTP/1.1\r\n") {
+            stream_events(stream, release).await;
+            return;
+        }
+        let list = r#"{"items":[{"id":"ecu","name":"ECU","href":"http://x/ecu"}]}"#;
+        let (status, body) = match request.split_whitespace().nth(1) {
+            Some("/vehicle/v15/components") => ("200 OK", list),
+            _ => ("404 Not Found", "{}"),
+        };
+        let answer = format!(
+            "HTTP/1.1 {status}\r\ncontent-type: application/json\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(answer.as_bytes()).await.unwrap();
+    }
+}
+
+async fn stream_events(mut stream: TcpStream, release: oneshot::Receiver<()>) {
     let head = concat!(
         "HTTP/1.1 200 OK\r\n",
         "content-type: text/event-stream\r\n",

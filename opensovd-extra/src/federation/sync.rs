@@ -1,0 +1,314 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 Contributors to the Eclipse Foundation
+// SPDX-License-Identifier: Apache-2.0
+
+//! The entities of the upstreams in the topology.
+
+use std::sync::{Arc, Weak};
+use std::time::Duration;
+
+use futures::future::join_all;
+use opensovd_core::EntityOwner;
+use tokio::task::JoinHandle;
+use tokio::time::Instant;
+
+use super::{Federation, TARGET};
+
+impl Federation {
+    /// Takes the entities of all upstreams into the topology, as is done at
+    /// start and then at refreshes. An upstream that cannot be asked keeps
+    /// the entities it has in the topology, so that they stay listed while it
+    /// is down and requests into them answer 504.
+    ///
+    /// The server's own entities win over those of upstreams, and the
+    /// upstreams in the order they were given win over each other, so an
+    /// entity with an id that is taken is skipped.
+    pub async fn sync(&self) {
+        let mut refreshed = self.refreshed.lock().await;
+        self.refresh_all().await;
+        *refreshed = Some(Instant::now());
+    }
+
+    /// Runs [`Self::sync`] every `interval` until the federation is dropped
+    /// or the returned task is aborted.
+    pub fn refresh_every(self: &Arc<Self>, interval: Duration) -> JoinHandle<()> {
+        let federation = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let mut ticks = tokio::time::interval(interval);
+            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            ticks.tick().await;
+            loop {
+                ticks.tick().await;
+                if !refresh_of(&federation).await {
+                    break;
+                }
+            }
+        })
+    }
+
+    async fn refresh_all(&self) {
+        let upstreams: Vec<_> = self.entity_upstreams().collect();
+        let answers = join_all(upstreams.iter().map(|upstream| upstream.entities())).await;
+        let mut fetched = Vec::new();
+        let mut topology = self.topology.write().await;
+        for (upstream, answer) in upstreams.into_iter().zip(answers) {
+            match answer {
+                Ok(entities) => {
+                    topology.remove_owner_entities(&upstream.id);
+                    fetched.push((upstream, entities));
+                }
+                Err(error) => tracing::warn!(
+                    target: TARGET,
+                    upstream = %upstream.id,
+                    %error,
+                    "Could not get the entities of the upstream, keeping the ones it had"
+                ),
+            }
+        }
+        // after all removals, so that an upstream earlier in the order gets
+        // an id that a later one held before
+        for (upstream, entities) in fetched {
+            let sync = topology.add_owner_entities(&upstream.id, entities);
+            for collision in sync.collisions {
+                let holder = collision
+                    .holder
+                    .as_deref()
+                    .map_or_else(|| "this server".to_owned(), str::to_owned);
+                tracing::warn!(
+                    target: TARGET,
+                    owner = %upstream.id,
+                    %holder,
+                    "Skipped {}: its id is taken",
+                    collision.entity
+                );
+            }
+            for entity in sync.rejected {
+                tracing::warn!(
+                    target: TARGET,
+                    owner = %upstream.id,
+                    "Skipped {entity}: its id is not valid"
+                );
+            }
+        }
+    }
+}
+
+/// Refreshes the federation `weak` points to, unless it is gone.
+async fn refresh_of(weak: &Weak<Federation>) -> bool {
+    let Some(federation) = weak.upgrade() else {
+        return false;
+    };
+    federation.sync().await;
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use std::convert::Infallible;
+    use std::sync::Mutex;
+
+    use bytes::Bytes;
+    use http_body_util::Full;
+    use opensovd_core::{Component, EntityRef, Topology};
+
+    use super::*;
+    use crate::federation::{ForwardRoute, Upstream};
+
+    /// What a fake upstream answers to its lists.
+    #[derive(Clone, Default)]
+    struct Fake {
+        components: Arc<Mutex<Vec<&'static str>>>,
+        apps: Arc<Mutex<Vec<&'static str>>>,
+        status: Arc<Mutex<Option<u16>>>,
+        garbage: Arc<Mutex<bool>>,
+    }
+
+    impl Fake {
+        fn with(components: &[&'static str]) -> Self {
+            let fake = Self::default();
+            fake.set(components);
+            fake
+        }
+
+        fn set(&self, components: &[&'static str]) {
+            *self.components.lock().unwrap() = components.to_vec();
+        }
+
+        fn upstream(&self) -> Upstream {
+            let fake = self.clone();
+            Upstream::new(tower::service_fn(
+                move |request: crate::federation::Request| {
+                    let fake = fake.clone();
+                    async move {
+                        let (status, body) = fake.answer(request.uri().path());
+                        Ok::<_, Infallible>(
+                            http::Response::builder()
+                                .status(status)
+                                .body(Full::new(Bytes::from(body)))
+                                .unwrap(),
+                        )
+                    }
+                },
+            ))
+        }
+
+        fn answer(&self, path: &str) -> (u16, String) {
+            if let Some(status) = *self.status.lock().unwrap() {
+                return (status, "{}".to_owned());
+            }
+            if *self.garbage.lock().unwrap() {
+                return (200, "not json".to_owned());
+            }
+            let ids = match path {
+                "/components" => self.components.lock().unwrap().clone(),
+                "/apps" => self.apps.lock().unwrap().clone(),
+                _ => return (404, "{}".to_owned()),
+            };
+            let items: Vec<_> = ids
+                .iter()
+                .map(|id| format!(r#"{{"id":"{id}","name":"N {id}","href":"http://x/{id}"}}"#))
+                .collect();
+            (200, format!(r#"{{"items":[{}]}}"#, items.join(",")))
+        }
+    }
+
+    fn federation(topology: &Topology, upstreams: &[&Fake]) -> Federation {
+        let upstreams = upstreams
+            .iter()
+            .enumerate()
+            .map(|(index, fake)| match index {
+                0 => fake.upstream(),
+                _ => fake.upstream().routes([ForwardRoute::Entities]),
+            })
+            .collect();
+        Federation::new(upstreams, topology.clone()).unwrap()
+    }
+
+    async fn owner_of(topology: &Topology, id: &str) -> Option<String> {
+        let topology = topology.read().await;
+        let owner = topology.owner_of(&EntityRef::component(id)).ok()?;
+        owner.map(str::to_owned)
+    }
+
+    async fn ids_of(topology: &Topology, owner: &str) -> Vec<String> {
+        let topology = topology.read().await;
+        let mut ids: Vec<_> = topology
+            .entities_of_owner(owner)
+            .map(|entity| entity.id().to_owned())
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    #[tokio::test]
+    async fn sync_records_the_entities_of_each_upstream_as_remote() {
+        let topology = Topology::new();
+        topology
+            .write()
+            .await
+            .add_component(Component::new("local", "Local"));
+        let (first, second) = (Fake::with(&["a", "b"]), Fake::with(&["c"]));
+        second.apps.lock().unwrap().push("app");
+
+        federation(&topology, &[&first, &second]).sync().await;
+
+        assert_eq!(owner_of(&topology, "local").await, None);
+        assert_eq!(ids_of(&topology, "upstream-0").await, ["a", "b"]);
+        assert_eq!(ids_of(&topology, "upstream-1").await, ["app", "c"]);
+        let topology = topology.read().await;
+        assert_eq!(topology.get_component("a").unwrap().name(), "N a");
+        assert_eq!(
+            topology.owner_of(&EntityRef::app("app")).unwrap(),
+            Some("upstream-1")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refresh_replaces_the_entities_of_the_owner() {
+        let topology = Topology::new();
+        let (first, second) = (Fake::with(&["a", "b"]), Fake::with(&["c"]));
+        let federation = federation(&topology, &[&first, &second]);
+        federation.sync().await;
+
+        first.set(&["b", "d"]);
+        federation.sync().await;
+
+        assert_eq!(ids_of(&topology, "upstream-0").await, ["b", "d"]);
+        assert_eq!(ids_of(&topology, "upstream-1").await, ["c"]);
+        assert!(topology.read().await.get_component("a").is_err());
+    }
+
+    #[tokio::test]
+    async fn an_upstream_that_fails_keeps_its_entities() {
+        let topology = Topology::new();
+        let (first, second) = (Fake::with(&["a"]), Fake::with(&["b"]));
+        let federation = federation(&topology, &[&first, &second]);
+        federation.sync().await;
+
+        first.set(&["changed"]);
+        *first.status.lock().unwrap() = Some(503);
+        second.set(&["b2"]);
+        federation.sync().await;
+        assert_eq!(ids_of(&topology, "upstream-0").await, ["a"]);
+        assert_eq!(ids_of(&topology, "upstream-1").await, ["b2"]);
+
+        *first.status.lock().unwrap() = None;
+        *first.garbage.lock().unwrap() = true;
+        federation.sync().await;
+        assert_eq!(ids_of(&topology, "upstream-0").await, ["a"]);
+
+        *first.garbage.lock().unwrap() = false;
+        federation.sync().await;
+        assert_eq!(ids_of(&topology, "upstream-0").await, ["changed"]);
+    }
+
+    #[tokio::test]
+    async fn the_server_wins_and_then_the_upstreams_in_order() {
+        let topology = Topology::new();
+        topology
+            .write()
+            .await
+            .add_component(Component::new("mine", "Mine"));
+        let (first, second) = (
+            Fake::with(&["mine", "shared"]),
+            Fake::with(&["shared", "own"]),
+        );
+        let federation = federation(&topology, &[&first, &second]);
+
+        federation.sync().await;
+
+        assert_eq!(owner_of(&topology, "mine").await, None);
+        assert_eq!(
+            owner_of(&topology, "shared").await.as_deref(),
+            Some("upstream-0")
+        );
+        assert_eq!(
+            owner_of(&topology, "own").await.as_deref(),
+            Some("upstream-1")
+        );
+        assert_eq!(
+            topology.read().await.get_component("mine").unwrap().name(),
+            "Mine"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_earlier_upstream_takes_an_id_a_later_one_held() {
+        let topology = Topology::new();
+        let (first, second) = (Fake::with(&[]), Fake::with(&["shared"]));
+        let federation = federation(&topology, &[&first, &second]);
+        federation.sync().await;
+        assert_eq!(
+            owner_of(&topology, "shared").await.as_deref(),
+            Some("upstream-1")
+        );
+
+        first.set(&["shared"]);
+        federation.sync().await;
+
+        assert_eq!(
+            owner_of(&topology, "shared").await.as_deref(),
+            Some("upstream-0")
+        );
+        assert_eq!(ids_of(&topology, "upstream-1").await.len(), 0);
+    }
+}

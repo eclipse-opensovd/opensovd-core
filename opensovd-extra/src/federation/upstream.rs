@@ -8,13 +8,16 @@ use std::error::Error as StdError;
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use bytes::Bytes;
 use http::header::{
-    AUTHORIZATION, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, IF_MATCH,
+    ACCEPT, AUTHORIZATION, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, IF_MATCH,
     IF_MODIFIED_SINCE, IF_NONE_MATCH, IF_RANGE, IF_UNMODIFIED_SINCE, RANGE, TRANSFER_ENCODING,
 };
 use http::request::Parts;
-use http::{Method, Uri};
+use http::{Method, StatusCode, Uri};
+use opensovd_core::{EntityOwner, OwnedEntity, OwnerError};
+use opensovd_models::discovery::{Entities, EntityReference};
 use opensovd_server::Body;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
@@ -30,6 +33,8 @@ use super::{
 /// all [`ForwardRoute`]s. Given to [`Federation::new`](super::Federation::new), which takes several.
 #[derive(Clone)]
 pub struct Upstream {
+    /// The owner id of its entities in the topology, set by the federation.
+    pub(super) id: String,
     pub(super) service: Service,
     pub(super) routes: Arc<[ForwardRoute]>,
     /// How long this upstream gets to answer a discovery request.
@@ -51,6 +56,7 @@ impl Upstream {
     {
         let svc = svc.map_response(|response: http::Response<ResBody>| response.map(Body::new));
         Self {
+            id: String::new(),
             service: BoxCloneSyncService::new(svc),
             routes: ForwardRoute::ALL.into(),
             discovery_timeout: DISCOVERY_TIMEOUT,
@@ -76,6 +82,14 @@ impl Upstream {
     pub fn discovery_timeout(mut self, timeout: Duration) -> Self {
         self.discovery_timeout = timeout;
         self
+    }
+
+    /// The id the topology records as the owner of this upstream's entities:
+    /// `upstream-N` for the N-th upstream given to the federation, counting
+    /// from 0. Empty before the upstream is given to one.
+    #[must_use]
+    pub fn id(&self) -> &str {
+        &self.id
     }
 
     /// Whether the requests of `route` go to this upstream.
@@ -217,5 +231,64 @@ impl Upstream {
             .filter(|(name, link)| link.is_string() && self.forwards_capability(name))
             .map(|(name, _)| name)
             .collect()
+    }
+}
+
+impl Upstream {
+    /// The items of the list `collection` of the upstream, or none if it has
+    /// no such list and `optional`.
+    async fn list(
+        &self,
+        collection: &str,
+        optional: bool,
+    ) -> Result<Vec<EntityReference>, OwnerError> {
+        let (parts, ()) = http::Request::builder()
+            .method(Method::GET)
+            .header(ACCEPT, "application/json")
+            .body(())
+            .map_err(|error| OwnerError::new(error.to_string()))?
+            .into_parts();
+        let uri = Uri::try_from(format!("/{collection}"))
+            .map_err(|error| OwnerError::new(error.to_string()))?;
+        let request = self.send_to(parts, empty_body(), uri);
+        let response = tokio::time::timeout(self.discovery_timeout, request)
+            .await
+            .map_err(|_| OwnerError::new(format!("no answer for /{collection} in time")))?;
+        let status = response.status();
+        if optional && status == StatusCode::NOT_FOUND {
+            return Ok(Vec::new());
+        }
+        if !status.is_success() {
+            return Err(OwnerError::new(format!("/{collection} answered {status}")));
+        }
+        let body = read_body(response.into_body())
+            .await
+            .map_err(|error| OwnerError::new(format!("/{collection}: {error}")))?;
+        let list: Entities = serde_json::from_slice(&body)
+            .map_err(|error| OwnerError::new(format!("/{collection} is unreadable: {error}")))?;
+        Ok(list.items)
+    }
+}
+
+#[async_trait]
+impl EntityOwner for Upstream {
+    /// The components, apps and areas the upstream lists. The components are
+    /// required, so an upstream that has no `/components` is failing. Its
+    /// subcomponents are not asked for, as that takes a request per component.
+    async fn entities(&self) -> Result<Vec<OwnedEntity>, OwnerError> {
+        let (components, apps, areas) = futures::try_join!(
+            self.list("components", false),
+            self.list("apps", true),
+            self.list("areas", true),
+        )?;
+        let owned = |item: EntityReference, make: fn(String, String) -> OwnedEntity| {
+            make(item.id, item.name).with_tags(item.tags.unwrap_or_default())
+        };
+        let components = components
+            .into_iter()
+            .map(|c| owned(c, OwnedEntity::component));
+        let apps = apps.into_iter().map(|a| owned(a, OwnedEntity::app));
+        let areas = areas.into_iter().map(|a| owned(a, OwnedEntity::area));
+        Ok(components.chain(apps).chain(areas).collect())
     }
 }

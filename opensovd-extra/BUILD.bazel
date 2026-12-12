@@ -49,8 +49,12 @@ workspace_rust_library(
     ],
     crate_name = "opensovd_extra",
     crate_root = "src/lib.rs",
+    proc_macro_crate_deps = [
+        "async-trait",
+    ],
     version = "0.1.1",
     deps = [
+        "//opensovd-core:opensovd_core",
         "//opensovd-models:opensovd_models",
         "//opensovd-server:opensovd_server",
     ],
@@ -89,9 +93,13 @@ workspace_rust_library(
     ],
     crate_name = "opensovd_extra",
     crate_root = "src/lib.rs",
+    proc_macro_crate_deps = [
+        "async-trait",
+    ],
     version = "0.1.1",
     visibility = ["//visibility:public"],
     deps = [
+        "//opensovd-core:opensovd_core",
         "//opensovd-models:opensovd_models",
         "//opensovd-server:opensovd_server",
     ],

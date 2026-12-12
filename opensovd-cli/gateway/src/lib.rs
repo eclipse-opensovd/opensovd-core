@@ -189,8 +189,12 @@ async fn serve(
     builder = builder.listener(listener);
     builder = builder.topology(topology.clone());
     // after auth, so that forwarded requests are authorized like any other
-    if let Some(federation) = create_federation(&cli.upstream, topology)? {
-        builder = builder.inner_layer(federation);
+    let mut refresh = None;
+    if let Some((layer, interval)) = create_federation(&cli.upstream, topology)? {
+        let federation = layer.federation();
+        federation.sync().await;
+        refresh = interval.map(|interval| federation.refresh_every(interval));
+        builder = builder.inner_layer(layer);
     }
 
     let cors = args.cors();
@@ -236,7 +240,11 @@ async fn serve(
     }
 
     libcli::notify_ready();
-    shutdown_gracefully(server.serve(), shutdown, shutdown_tx, force).await?;
+    let result = shutdown_gracefully(server.serve(), shutdown, shutdown_tx, force).await;
+    if let Some(refresh) = refresh {
+        refresh.abort();
+    }
+    result?;
     tracing::info!(target: TARGET, "Shutdown complete");
 
     Ok(())
@@ -284,17 +292,19 @@ async fn configure_topology(cli: &cli::Cli) -> Topology {
     topology
 }
 
-/// The layer that forwards to the upstreams, if there are any.
+/// The layer that forwards to the upstreams, if there are any, and the time
+/// between refreshes of their entities, if they are refreshed periodically.
 fn create_federation(
     upstream: &cli::UpstreamArgs,
     topology: Topology,
-) -> anyhow::Result<Option<FederationLayer>> {
-    let upstreams = upstream::configured(&upstream.config()?)?;
+) -> anyhow::Result<Option<(FederationLayer, Option<Duration>)>> {
+    let config = upstream.config()?;
+    let upstreams = upstream::configured(&config)?;
     if upstreams.is_empty() {
         return Ok(None);
     }
     let federation = Federation::new(upstreams, topology)?.into_layer();
-    Ok(Some(federation))
+    Ok(Some((federation, config.refresh_interval)))
 }
 
 #[cfg(test)]
