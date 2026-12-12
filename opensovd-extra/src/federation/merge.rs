@@ -20,7 +20,7 @@ use serde_json::{Map, Value};
 use tower::Service as TowerService;
 
 use super::{
-    ApiRequest, AxumRequest, AxumResponse, COMPONENTS, Federation, ForwardRoute, RESOURCES,
+    APPS, ApiRequest, AxumRequest, AxumResponse, COMPONENTS, Federation, ForwardRoute, RESOURCES,
     Request, Response, Routes, Rule, api_uri, classify, read_body, vendor_error,
 };
 
@@ -46,10 +46,12 @@ impl Federation {
         }
         match classify(path) {
             Some((Rule::Root, _)) => self.with_capabilities(answer, &parts).await,
-            Some((Rule::Entities, _)) => {
-                let collection = path.trim_start_matches('/');
-                self.with_entities(answer, &parts, collection).await
-            }
+            Some((Rule::Entities, _)) => match path.trim_start_matches('/') {
+                collection @ (COMPONENTS | APPS) => {
+                    self.with_entities(answer, &parts, collection).await
+                }
+                _ => answer,
+            },
             _ => answer,
         }
     }

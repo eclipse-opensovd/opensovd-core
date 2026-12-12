@@ -31,6 +31,7 @@ use common::TestServer;
 struct Backend {
     name: &'static str,
     ids: Arc<Mutex<Vec<String>>>,
+    areas: Arc<Mutex<Vec<String>>>,
     tags: Arc<Mutex<HashMap<String, String>>>,
     status: Arc<Mutex<Option<u16>>>,
     seen: Arc<Mutex<Vec<String>>>,
@@ -72,9 +73,24 @@ impl Backend {
         *self.status.lock().unwrap() = None;
     }
 
-    /// The requests so far, such as `PUT /components/ecu`.
+    fn add_area(&self, id: &str) {
+        self.areas.lock().unwrap().push(id.to_owned());
+    }
+
+    /// The requests so far, such as `PUT /components/ecu`, but not the
+    /// lists the gateway asks for to know the entities.
     fn seen(&self) -> Vec<String> {
-        self.seen.lock().unwrap().clone()
+        let all = self.seen.lock().unwrap().clone();
+        all.into_iter()
+            .filter(|seen| !["GET /components", "GET /apps", "GET /areas"].contains(&seen.as_str()))
+            .collect()
+    }
+
+    /// How often the gateway asked for the components, which it does to know
+    /// the entities.
+    fn refreshes(&self) -> usize {
+        let all = self.seen.lock().unwrap();
+        all.iter().filter(|seen| *seen == "GET /components").count()
     }
 
     fn answer(&self, path: &str, query: &str) -> (u16, String) {
@@ -113,6 +129,17 @@ impl Backend {
             }
             (Some("components"), Some(id)) if !ids.iter().any(|held| held == id) => {
                 (404, "{}".to_owned())
+            }
+            (Some("apps"), None) => (200, r#"{"items":[]}"#.to_owned()),
+            (Some("areas"), None) => {
+                let items: Vec<_> = self
+                    .areas
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|id| format!(r#"{{"id":"{id}","name":"{name}","href":"http://x/{id}"}}"#))
+                    .collect();
+                (200, format!(r#"{{"items":[{}]}}"#, items.join(",")))
             }
             (Some(""), None) => (
                 200,
@@ -169,18 +196,47 @@ impl Backend {
     }
 }
 
-async fn start(upstreams: Vec<Upstream>) -> TestServer {
+/// A server and the federation that serves its upstreams.
+struct Gateway {
+    server: TestServer,
+    federation: Arc<Federation>,
+}
+
+impl std::ops::Deref for Gateway {
+    type Target = TestServer;
+
+    fn deref(&self) -> &TestServer {
+        &self.server
+    }
+}
+
+/// A gateway that has synced the entities of `upstreams`.
+async fn start(upstreams: Vec<Upstream>) -> Gateway {
+    let gateway = start_unsynced(upstreams).await;
+    gateway.federation.sync().await;
+    gateway
+}
+
+/// A gateway that has not asked its upstreams for their entities yet.
+async fn start_unsynced(upstreams: Vec<Upstream>) -> Gateway {
     let topology = opensovd_mocks::create_mock_topology().await;
+    let layer = Federation::new(upstreams, topology.clone())
+        .unwrap()
+        .into_layer();
+    let federation = Arc::clone(layer.federation());
     let builder = Server::builder()
         .base_uri("/sovd")
         .unwrap()
-        .topology(topology.clone())
-        .inner_layer(Federation::new(upstreams, topology).unwrap().into_layer());
-    common::serve(builder).await
+        .topology(topology)
+        .inner_layer(layer);
+    Gateway {
+        server: common::serve(builder).await,
+        federation,
+    }
 }
 
 /// Two upstreams the way the gateway sets them up: the first takes everything.
-async fn start_two(first: &Backend, second: &Backend) -> TestServer {
+async fn start_two(first: &Backend, second: &Backend) -> Gateway {
     start(vec![
         first.upstream(),
         second.upstream().routes([ForwardRoute::Entities]),
@@ -344,20 +400,14 @@ async fn a_request_goes_to_the_owner_of_its_entity_only() {
 
     assert_eq!(status, 200);
     assert_eq!(backend(json), "b");
-    assert_eq!(a.seen(), ["GET /components/hovr4000"]);
-    assert_eq!(
-        b.seen(),
-        [
-            "GET /components/hovr4000",
-            "PUT /components/hovr4000/modes/session"
-        ]
-    );
+    assert_eq!(a.seen(), Vec::<String>::new());
+    assert_eq!(b.seen(), ["PUT /components/hovr4000/modes/session"]);
 }
 
 #[rstest]
 #[timeout(std::time::Duration::from_secs(10))]
 #[tokio::test]
-async fn a_known_owner_is_not_looked_for_again() {
+async fn a_known_entity_asks_no_upstream_to_find_its_owner() {
     let a = Backend::new("a", &[]);
     let b = Backend::new("b", &["hovr4000"]);
     let server = start_two(&a, &b).await;
@@ -365,44 +415,45 @@ async fn a_known_owner_is_not_looked_for_again() {
     assert_eq!(get(&server, "/components/hovr4000/faults").await.0, 200);
     assert_eq!(get(&server, "/components/hovr4000/faults").await.0, 200);
 
-    assert_eq!(a.seen().len(), 1);
+    assert_eq!(a.seen(), Vec::<String>::new());
+    assert_eq!((a.refreshes(), b.refreshes()), (1, 1));
 }
 
-/// An upstream that refuses the client may have the entity, so an upstream
-/// after it does not get it: an id names the same entity for every client.
+/// The owner of an id answers for it whatever it says, and no other upstream
+/// gets the request: an id names the same entity for every client.
 #[rstest]
 #[timeout(std::time::Duration::from_secs(10))]
 #[tokio::test]
-async fn an_upstream_that_refuses_keeps_the_entity_from_later_ones() {
+async fn the_owner_answers_for_its_entity_whatever_it_says() {
     let a = Backend::new("a", &["both"]);
     let b = Backend::new("b", &["both"]);
     let server = start_two(&a, &b).await;
 
     a.set_status(403);
     assert_eq!(get(&server, "/components/both/faults").await.0, 403);
-    assert_eq!(b.seen(), ["GET /components/both"]);
     a.clear_status();
     assert_eq!(
         get(&server, "/components/both/faults").await,
         (200, "a".to_owned())
     );
+    assert_eq!(b.seen(), Vec::<String>::new());
 }
 
-/// A 404 below an entity, such as for an unknown data identifier, keeps the
-/// owner, so that the upstreams are not asked again.
+/// A 404 below an entity, such as for an unknown data identifier, is the
+/// owner's answer: it asks no upstream and refreshes nothing.
 #[rstest]
 #[timeout(std::time::Duration::from_secs(10))]
 #[tokio::test]
-async fn a_404_below_the_entity_keeps_its_owner() {
+async fn a_404_below_the_entity_is_the_answer_of_its_owner() {
     let a = Backend::new("a", &[]);
     let b = Backend::new("b", &["hovr4000"]);
     let server = start_two(&a, &b).await;
-    assert_eq!(get(&server, "/components/hovr4000/x").await.0, 200);
 
     assert_eq!(get(&server, "/components/hovr4000/missing").await.0, 404);
     assert_eq!(get(&server, "/components/hovr4000/missing").await.0, 404);
 
-    assert_eq!(a.seen(), ["GET /components/hovr4000"]);
+    assert_eq!(a.seen(), Vec::<String>::new());
+    assert_eq!((a.refreshes(), b.refreshes()), (1, 1));
 }
 
 /// The upstreams answer a list for the server, so the client's conditions,
@@ -493,33 +544,57 @@ async fn the_servers_own_entities_never_go_upstream() {
     assert_eq!(b.seen(), Vec::<String>::new());
 }
 
+/// A request for an unknown entity refreshes the upstreams' entities, once in
+/// a few seconds, and is then answered as usual.
 #[rstest]
 #[timeout(std::time::Duration::from_secs(10))]
 #[tokio::test]
 async fn an_entity_registered_later_is_found() {
     let a = Backend::new("a", &[]);
     let b = Backend::new("b", &[]);
-    let server = start_two(&a, &b).await;
-
-    let (status, json) = send(&server, Method::GET, "/components/late", b"").await;
-    assert_eq!(status, 404);
-    assert_eq!(
-        common::vendor_code(json).as_deref(),
-        Some("entity-not-found")
-    );
-
+    let server = start_unsynced(vec![
+        a.upstream(),
+        b.upstream().routes([ForwardRoute::Entities]),
+    ])
+    .await;
     b.add("late");
 
     assert_eq!(
         get(&server, "/components/late/x").await,
         (200, "b".to_owned())
     );
+    let (status, json) = send(&server, Method::GET, "/components", b"").await;
+    assert_eq!(status, 200);
+    assert!(entities(json).iter().any(|item| item.id == "late"));
 }
 
+/// Two requests for entities that do not exist ask the upstreams once.
 #[rstest]
 #[timeout(std::time::Duration::from_secs(10))]
 #[tokio::test]
-async fn an_entity_that_moved_is_found_by_the_next_request() {
+async fn unknown_entities_refresh_the_upstreams_once_in_a_while() {
+    let a = Backend::new("a", &[]);
+    let b = Backend::new("b", &[]);
+    let server = start_two(&a, &b).await;
+
+    for _ in 0..3 {
+        let (status, json) = send(&server, Method::GET, "/components/nope", b"").await;
+        assert_eq!(status, 404);
+        assert_eq!(
+            common::vendor_code(json).as_deref(),
+            Some("entity-not-found")
+        );
+    }
+
+    assert_eq!((a.refreshes(), b.refreshes()), (1, 1), "the start's");
+}
+
+/// The topology is what the upstreams said at the last refresh: a request into
+/// an entity that moved goes to its old owner until the next one.
+#[rstest]
+#[timeout(std::time::Duration::from_secs(10))]
+#[tokio::test]
+async fn an_entity_that_moved_is_found_by_the_next_refresh() {
     let a = Backend::new("a", &["moves"]);
     let b = Backend::new("b", &[]);
     let server = start_two(&a, &b).await;
@@ -532,59 +607,83 @@ async fn an_entity_that_moved_is_found_by_the_next_request() {
     b.add("moves");
 
     assert_eq!(get(&server, "/components/moves/x").await.0, 404);
+    server.federation.sync().await;
     assert_eq!(
         get(&server, "/components/moves/x").await,
         (200, "b".to_owned())
     );
 }
 
+/// An upstream that fails keeps its entities listed, and requests into them
+/// reach it, while those of the others are served as usual.
 #[rstest]
 #[timeout(std::time::Duration::from_secs(10))]
 #[tokio::test]
-async fn a_failing_upstream_answers_for_the_entities_after_it() {
-    let a = Backend::new("a", &[]);
+async fn a_failing_upstream_keeps_its_entities() {
+    let a = Backend::new("a", &["flxc1000"]);
     let b = Backend::new("b", &["hovr4000"]);
-    a.set_status(502);
     let server = start_two(&a, &b).await;
 
-    // `a` may have the entity, so `b` does not get it
-    assert_eq!(get(&server, "/components/hovr4000/x").await.0, 502);
-    a.clear_status();
+    a.set_status(502);
+    server.federation.sync().await;
+
+    assert_eq!(get(&server, "/components/flxc1000/x").await.0, 502);
     assert_eq!(
         get(&server, "/components/hovr4000/x").await,
         (200, "b".to_owned())
     );
-    // a known owner answers whatever the upstreams before it do
+    let (_, json) = send(&server, Method::GET, "/components", b"").await;
+    let ids: Vec<_> = entities(json).into_iter().map(|e| e.id).collect();
+    assert!(ids.contains(&"flxc1000".to_owned()), "{ids:?}");
+}
+
+/// An entity of an upstream that is down at start is found once it is up.
+#[rstest]
+#[timeout(std::time::Duration::from_secs(10))]
+#[tokio::test]
+async fn an_upstream_that_was_down_at_start_is_found_by_an_unknown_request() {
+    let a = Backend::new("a", &["flxc1000"]);
     a.set_status(502);
+    let server = start(vec![a.upstream()]).await;
+    assert_eq!(get(&server, "/components/flxc1000/x").await.0, 404);
+
+    a.clear_status();
+    server.federation.sync().await;
+
     assert_eq!(
-        get(&server, "/components/hovr4000/x").await,
-        (200, "b".to_owned())
+        get(&server, "/components/flxc1000/x").await,
+        (200, "a".to_owned())
     );
 }
 
+/// An area of an upstream is routed to its owner like a component.
 #[rstest]
 #[timeout(std::time::Duration::from_secs(10))]
 #[tokio::test]
-async fn without_an_owner_a_failure_is_the_answer() {
+async fn a_request_into_an_area_goes_to_its_owner() {
+    let a = Backend::new("a", &[]);
+    let b = Backend::new("b", &[]);
+    b.add_area("zone");
+    let server = start_two(&a, &b).await;
+
+    assert_eq!(get(&server, "/areas/zone/x").await, (200, "b".to_owned()));
+    let (_, json) = send(&server, Method::GET, "/areas", b"").await;
+    assert!(entities(json).iter().any(|item| item.id == "zone"));
+    assert_eq!(a.seen(), Vec::<String>::new());
+}
+
+/// An upstream that fails has no entity the server knows, so an unknown
+/// entity is a 404, not the failure of the upstream.
+#[rstest]
+#[timeout(std::time::Duration::from_secs(10))]
+#[tokio::test]
+async fn an_unknown_entity_is_a_404_also_when_an_upstream_fails() {
     let a = Backend::new("a", &[]);
     let b = Backend::new("b", &[]);
     b.set_status(502);
     let server = start_two(&a, &b).await;
 
-    assert_eq!(get(&server, "/components/gone/x").await.0, 502);
-}
-
-#[rstest]
-#[timeout(std::time::Duration::from_secs(10))]
-#[tokio::test]
-async fn an_upstream_that_refuses_the_client_answers_for_itself() {
-    let a = Backend::new("a", &[]);
-    let b = Backend::new("b", &[]);
-    b.set_status(401);
-    let server = start_two(&a, &b).await;
-
-    assert_eq!(get(&server, "/components/guarded/x").await.0, 401);
-    assert_eq!(b.seen().len(), 2);
+    assert_eq!(get(&server, "/components/gone/x").await.0, 404);
 }
 
 #[rstest]
@@ -683,7 +782,7 @@ async fn a_list_stands_without_an_upstream_that_hangs() {
     assert!(entities(json).iter().any(|item| item.id == "flxc1000"));
 }
 
-/// An upstream that hangs keeps no owner from answering, even if it comes first.
+/// An upstream that hangs keeps no owner from answering.
 #[rstest]
 #[timeout(std::time::Duration::from_secs(10))]
 #[tokio::test]
@@ -698,23 +797,15 @@ async fn an_owner_answers_next_to_an_upstream_that_hangs() {
     let (status, _) = send(&server, Method::GET, "/components/flxc1000", b"").await;
 
     assert_eq!(status, 200);
-    assert_eq!(
-        a.seen()
-            .iter()
-            .filter(|seen| *seen == "GET /components/flxc1000")
-            .count(),
-        2,
-        "the look and the request"
-    );
+    assert_eq!(a.seen(), ["GET /components/flxc1000"]);
 }
 
-/// Without an owner, the upstream that hangs may have been it.
-/// An upstream that hangs may have the entity, so one after it does not get
-/// it.
+/// An upstream that hangs at start has no entities, and keeps none of the
+/// others from being served.
 #[rstest]
 #[timeout(std::time::Duration::from_secs(10))]
 #[tokio::test]
-async fn an_upstream_that_hangs_answers_for_the_entities_after_it() {
+async fn an_upstream_that_hangs_hides_no_entity_of_the_ones_after_it() {
     let a = Backend::new("a", &["flxc1000"]);
     let server = start(vec![
         hanging(),
@@ -722,20 +813,16 @@ async fn an_upstream_that_hangs_answers_for_the_entities_after_it() {
     ])
     .await;
 
-    let (status, json) = send(&server, Method::GET, "/components/flxc1000", b"").await;
+    let (status, _) = send(&server, Method::GET, "/components/flxc1000", b"").await;
 
-    assert_eq!(status, 504);
-    assert_eq!(
-        common::vendor_code(json).as_deref(),
-        Some("server-unavailable")
-    );
+    assert_eq!(status, 200);
     assert_eq!(a.seen(), ["GET /components/flxc1000"]);
 }
 
 #[rstest]
 #[timeout(std::time::Duration::from_secs(10))]
 #[tokio::test]
-async fn an_upstream_that_hangs_answers_for_an_unknown_entity() {
+async fn an_upstream_that_hangs_does_not_hang_an_unknown_entity() {
     let a = Backend::new("a", &[]);
     let server = start(vec![
         a.upstream().routes([ForwardRoute::Entities]),
@@ -745,9 +832,9 @@ async fn an_upstream_that_hangs_answers_for_an_unknown_entity() {
 
     let (status, json) = send(&server, Method::GET, "/components/unknown", b"").await;
 
-    assert_eq!(status, 504);
+    assert_eq!(status, 404);
     assert_eq!(
         common::vendor_code(json).as_deref(),
-        Some("server-unavailable")
+        Some("entity-not-found")
     );
 }

@@ -13,6 +13,14 @@ use tokio::time::Instant;
 
 use super::{Federation, TARGET};
 
+/// The shortest time between two refreshes that unknown entities trigger. A
+/// client that asks for ids that do not exist must not turn every request
+/// into a request to every upstream, so one refresh answers for all
+/// requests in this time. A few seconds is short enough for a client that
+/// waits for an entity that an upstream has just added to find it with its
+/// next try.
+pub(super) const UNKNOWN_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
+
 impl Federation {
     /// Takes the entities of all upstreams into the topology, as is done at
     /// start and then at refreshes. An upstream that cannot be asked keeps
@@ -43,6 +51,18 @@ impl Federation {
                 }
             }
         })
+    }
+
+    /// Takes the entities of all upstreams into the topology again, unless
+    /// that was done in the last [`UNKNOWN_REFRESH_INTERVAL`]. Concurrent
+    /// requests wait for the one that refreshes and then find the result.
+    pub(super) async fn refresh_for_unknown(&self) {
+        let mut refreshed = self.refreshed.lock().await;
+        if refreshed.is_some_and(|at| at.elapsed() < self.unknown_refresh_interval) {
+            return;
+        }
+        self.refresh_all().await;
+        *refreshed = Some(Instant::now());
     }
 
     async fn refresh_all(&self) {
@@ -120,6 +140,7 @@ mod tests {
         apps: Arc<Mutex<Vec<&'static str>>>,
         status: Arc<Mutex<Option<u16>>>,
         garbage: Arc<Mutex<bool>>,
+        list_requests: Arc<Mutex<usize>>,
     }
 
     impl Fake {
@@ -159,7 +180,11 @@ mod tests {
                 return (200, "not json".to_owned());
             }
             let ids = match path {
-                "/components" => self.components.lock().unwrap().clone(),
+                "/components" => {
+                    let mut count = self.list_requests.lock().unwrap();
+                    *count = count.saturating_add(1);
+                    self.components.lock().unwrap().clone()
+                }
                 "/apps" => self.apps.lock().unwrap().clone(),
                 _ => return (404, "{}".to_owned()),
             };
@@ -310,5 +335,67 @@ mod tests {
             Some("upstream-0")
         );
         assert_eq!(ids_of(&topology, "upstream-1").await.len(), 0);
+    }
+
+    fn refreshes(fake: &Fake) -> usize {
+        *fake.list_requests.lock().unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_unknown_entity_triggers_one_refresh_in_the_interval() {
+        let topology = Topology::new();
+        let first = Fake::with(&["a"]);
+        let federation = federation(&topology, &[&first]);
+        federation.sync().await;
+        assert_eq!(refreshes(&first), 1);
+
+        first.set(&["a", "late"]);
+        for _ in 0..3 {
+            federation.refresh_for_unknown().await;
+        }
+        assert_eq!(refreshes(&first), 1, "synced just now");
+        assert!(topology.read().await.get_component("late").is_err());
+    }
+
+    #[tokio::test]
+    async fn an_unknown_entity_finds_what_an_upstream_added_since() {
+        let topology = Topology::new();
+        let first = Fake::with(&["a"]);
+        let mut federation = federation(&topology, &[&first]);
+        federation.unknown_refresh_interval = Duration::ZERO;
+        federation.sync().await;
+
+        first.set(&["a", "late"]);
+        let owner = federation
+            .upstream_of(&EntityRef::component("late"))
+            .await
+            .map(|upstream| upstream.id().to_owned());
+
+        assert_eq!(owner.as_deref(), Some("upstream-0"));
+        assert_eq!(refreshes(&first), 2);
+    }
+
+    #[tokio::test]
+    async fn a_request_goes_to_the_owner_the_topology_names() {
+        let topology = Topology::new();
+        topology
+            .write()
+            .await
+            .add_component(Component::new("mine", "Mine"));
+        let (first, second) = (Fake::with(&["a"]), Fake::with(&["b"]));
+        let federation = federation(&topology, &[&first, &second]);
+        federation.sync().await;
+        let owner = |id: &'static str| {
+            let federation = &federation;
+            async move {
+                let upstream = federation.upstream_of(&EntityRef::component(id)).await;
+                upstream.map(|upstream| upstream.id().to_owned())
+            }
+        };
+
+        assert_eq!(owner("a").await.as_deref(), Some("upstream-0"));
+        assert_eq!(owner("b").await.as_deref(), Some("upstream-1"));
+        assert_eq!(owner("mine").await, None);
+        assert_eq!(owner("unknown").await, None);
     }
 }

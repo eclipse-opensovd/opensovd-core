@@ -26,7 +26,7 @@ use tower::{Service as TowerService, ServiceExt};
 
 use super::{
     ApiRequest, COLLECTIONS, CUSTOM_PREFIX, DISCOVERY_TIMEOUT, ForwardRoute, RESOURCES, Request,
-    Response, ServerUri, Service, TARGET, api_uri, empty_body, read_body, server_unavailable,
+    Response, ServerUri, Service, TARGET, api_uri, empty_body, read_body,
 };
 
 /// A server that takes requests the server does not serve itself, by default
@@ -72,12 +72,12 @@ impl Upstream {
     }
 
     /// Gives this upstream `timeout` to answer what the server asks to find
-    /// out what it has, by default 5 seconds: a request for a list or the root,
-    /// and the look for the owner of an entity. A list or the root without its
-    /// answer holds the rest, so an upstream that hangs does not hang the
-    /// others. A look without an answer in time is a failure, which answers
-    /// for an entity unless an upstream before it owns the entity. Forwarded
-    /// requests have no timeout, as flashing and operations may run long.
+    /// out what it has, by default 5 seconds: a request for the root, and
+    /// each of the lists of its entities. The root without its answer holds
+    /// the rest, so an upstream that hangs does not hang the others, and a
+    /// list without its answer leaves the entities the topology has of the
+    /// upstream as they are. Forwarded requests have no timeout, as flashing
+    /// and operations may run long.
     #[must_use]
     pub fn discovery_timeout(mut self, timeout: Duration) -> Self {
         self.discovery_timeout = timeout;
@@ -136,18 +136,6 @@ impl Upstream {
             own.headers.insert(AUTHORIZATION, token.clone());
         }
         self.send_to(own, empty_body(), uri).await
-    }
-
-    /// The upstream's answer to a look at the entity `uri` for the client of
-    /// `parts`, or a 504 if it does not answer in time.
-    pub(super) async fn look_at(&self, parts: &Parts, uri: Uri) -> Response {
-        let look = self.request_with_client_token(parts, Method::GET, uri);
-        tokio::time::timeout(self.discovery_timeout, look)
-            .await
-            .unwrap_or_else(|_| {
-                tracing::warn!(target: TARGET, "Upstream did not answer a look in time");
-                server_unavailable("The upstream did not answer in time")
-            })
     }
 
     /// The upstream's answer to the discovery request of `parts`, or nothing

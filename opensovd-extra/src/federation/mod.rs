@@ -8,15 +8,20 @@
 //! [`ServerBuilder::inner_layer`](opensovd_server::ServerBuilder::inner_layer),
 //! where it also learns how clients reach the server.
 //!
-//! The server still answers what it serves itself: entities in the topology,
-//! on every path below them, including the stub routes. The [`ForwardRoute`]s
-//! of an upstream are forwarded, by default all of them; what is not forwarded is
+//! The topology is the one model of all entities. The federation asks the
+//! upstreams for theirs, at start and at refreshes, and writes them into the
+//! topology with the upstream as their owner: see [`Federation::sync`]. The
+//! server answers the lists from it, and what it holds itself on every path
+//! below its entities, including the stub routes. A request into an entity
+//! that an upstream owns goes to that upstream, which the topology names; no
+//! upstream is asked which has an entity. The [`ForwardRoute`]s of an
+//! upstream are forwarded, by default all of them; what is not forwarded is
 //! answered as without an upstream.
 //!
-//! Upstreams share [`ForwardRoute::Entities`], where the upstream that has the
-//! entity answers, and [`ForwardRoute::Locks`], where a lock holds on all of
-//! them. Every other route has one upstream, as there is one
-//! answer. Functional locks stay with the upstream of the function.
+//! Upstreams share [`ForwardRoute::Entities`], where the owner of the entity
+//! answers, and [`ForwardRoute::Locks`], where a lock holds on all of them.
+//! Every other route has one upstream, as there is one answer. Functional
+//! locks stay with the upstream of the function.
 //!
 //! The upstream receives the request with its URI relative to the API version,
 //! such as `/components/ecu/faults?status=x`, and with the method, headers and
@@ -36,17 +41,16 @@
 //! that answer describes the upstream. The combining stops at these links: a
 //! collection has one answer, not the items of both.
 
-use std::collections::HashMap;
 use std::convert::Infallible;
 use std::error::Error as StdError;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::response::IntoResponse;
 use bytes::Bytes;
-use http::request::Parts;
 use http::{Extensions, StatusCode, Uri};
 use http_body_util::{BodyExt, Empty, Limited};
+use opensovd_core::{EntityRef, TopologyError};
 use opensovd_models::error::GenericError;
 use opensovd_server::{Body, Topology, api_request_uri};
 use percent_encoding::percent_decode_str;
@@ -57,14 +61,12 @@ use tower::util::BoxCloneSyncService;
 mod layer;
 mod locks;
 mod merge;
-mod owners;
 mod sync;
 mod upstream;
 
 use layer::Routes;
 pub use layer::{FederationLayer, FederationService};
 use merge::server_uri;
-use owners::lacks_entity;
 pub use upstream::Upstream;
 
 /// The log target of forwarding.
@@ -130,7 +132,7 @@ const UPDATES: &str = "updates";
 const RESOURCES: [(&str, Rule); 6] = [
     (COMPONENTS, Rule::Entities),
     (APPS, Rule::Entities),
-    (AREAS, Rule::Areas),
+    (AREAS, Rule::Entities),
     (FUNCTIONS, Rule::Route(ForwardRoute::Functions)),
     (LOCKS, Rule::Route(ForwardRoute::Locks)),
     (UPDATES, Rule::Updates),
@@ -193,9 +195,9 @@ impl ServerUri {
 #[non_exhaustive]
 pub enum ForwardRoute {
     // Only `Entities` and `Locks` can have several upstreams; see `Federation::new`.
-    /// Requests below `/components/{id}` and `/apps/{id}` with an `id` the
-    /// topology does not hold, and below `/areas` if it holds no area. The
-    /// upstream's entities are also listed by `/components` and `/apps`.
+    /// Requests below `/components/{id}`, `/apps/{id}` and `/areas/{id}` of
+    /// an entity the upstream owns, and the entities of the upstream, which
+    /// `/components`, `/apps` and `/areas` list.
     Entities,
     /// Requests below `/functions`, as the topology holds no functions.
     /// Without an upstream these requests answer as the stubs do.
@@ -232,21 +234,18 @@ impl ForwardRoute {
 }
 
 /// Serves what the server does not hold from upstreams, in the order they are
-/// given, which decides between equal entity ids. Entity ids have to be
-/// unique across the upstreams: the order keeps an id with one entity while
-/// an upstream before its owner refuses the client or fails, see
-/// [`Upstream::discovery_timeout`].
+/// given, which decides between equal entity ids: the server's own entities
+/// win, then the upstreams in order. An entity whose id is taken is skipped,
+/// so entity ids have to be unique across the upstreams.
 pub struct Federation {
     upstreams: Vec<Upstream>,
     /// What the server holds, which stays with the server.
     topology: Topology,
-    /// The upstream that answered for an entity, by its path, such as
-    /// `components/ecu`. It saves asking again, and is no source of truth: an
-    /// entry that turns out wrong is dropped.
-    owners: RwLock<HashMap<String, Upstream>>,
     /// When the entities of the upstreams were last asked for, which limits
     /// how often a request for an unknown entity asks again.
     refreshed: tokio::sync::Mutex<Option<tokio::time::Instant>>,
+    /// The time [`Self::refreshed`] limits refreshes for unknown entities to.
+    unknown_refresh_interval: Duration,
 }
 
 /// Where a request goes.
@@ -255,10 +254,6 @@ enum Destination {
     Routes,
     /// To an upstream.
     Upstream(Upstream),
-    /// To the upstream remembered as the owner of the entity with this key.
-    Owner(Upstream, String),
-    /// Nowhere, this is the answer.
-    Answer(Response),
     /// To the vehicle locks.
     Locks,
 }
@@ -301,8 +296,8 @@ impl Federation {
             None => Ok(Self {
                 upstreams,
                 topology,
-                owners: RwLock::default(),
                 refreshed: tokio::sync::Mutex::default(),
+                unknown_refresh_interval: sync::UNKNOWN_REFRESH_INTERVAL,
             }),
         }
     }
@@ -338,18 +333,16 @@ impl Federation {
             .filter(|upstream| upstream.includes(ForwardRoute::Locks))
     }
 
-    /// Where the request of `parts` for `path`, a path relative to the API
-    /// version, goes. Paths [`classify`] does not know, ids that do not decode,
-    /// and paths with dot segments are left to the routes.
-    async fn destination(&self, parts: &Parts, path: &str) -> Destination {
+    /// Where the request for `path`, a path relative to the API version,
+    /// goes. Paths [`classify`] does not know, ids that do not decode, and
+    /// paths with dot segments are left to the routes.
+    async fn destination(&self, path: &str) -> Destination {
         if has_dot_segment(path) {
             return Destination::Routes;
         }
         let Some((rule, raw_id)) = classify(path) else {
             return Destination::Routes;
         };
-        let topology = &self.topology;
-        let entities = self.entity_upstreams().next().is_some();
         let to_owner = |route| {
             self.owner(route)
                 .map_or(Destination::Routes, |u| Destination::Upstream(u.clone()))
@@ -363,36 +356,46 @@ impl Federation {
                 }
             }
             Rule::Route(route) => to_owner(route),
-            Rule::Areas if entities && topology.read().await.areas().len() == 0 => {
-                to_owner(ForwardRoute::Entities)
-            }
-            Rule::Updates if topology.read().await.get_updates().is_none() => {
+            Rule::Updates if self.topology.read().await.get_updates().is_none() => {
                 to_owner(ForwardRoute::Collections)
             }
-            Rule::Entity(collection) if entities => {
-                let raw_id = raw_id.unwrap_or_default();
-                let Ok(id) = percent_decode_str(raw_id).decode_utf8() else {
+            Rule::Entity(collection) if self.includes(ForwardRoute::Entities) => {
+                let Ok(id) = percent_decode_str(raw_id.unwrap_or_default()).decode_utf8() else {
                     return Destination::Routes;
                 };
-                let held = {
-                    let topology = topology.read().await;
-                    if collection == COMPONENTS {
-                        topology
-                            .get_component(&id)
-                            .is_ok_and(|c| c.origin().is_local())
-                    } else {
-                        topology.get_app(&id).is_ok_and(|a| a.origin().is_local())
-                    }
+                let entity = match collection {
+                    COMPONENTS => EntityRef::component(&*id),
+                    APPS => EntityRef::app(&*id),
+                    _ => EntityRef::area(&*id),
                 };
-                if held {
-                    return Destination::Routes;
-                }
-                self.find_owner(parts, collection, raw_id).await
+                self.upstream_of(&entity)
+                    .await
+                    .map_or(Destination::Routes, Destination::Upstream)
             }
-            Rule::Root | Rule::Areas | Rule::Updates | Rule::Entities | Rule::Entity(_) => {
-                Destination::Routes
-            }
+            Rule::Root | Rule::Updates | Rule::Entities | Rule::Entity(_) => Destination::Routes,
         }
+    }
+
+    /// The upstream that owns `entity`, none if the server holds it itself or
+    /// no entity of that id is known. An entity that is not known is looked
+    /// for in the upstreams once, see [`Self::refresh_for_unknown`], as it
+    /// may have appeared since they were asked.
+    async fn upstream_of(&self, entity: &EntityRef) -> Option<Upstream> {
+        let owner = match self.owner_in_topology(entity).await {
+            Ok(owner) => owner,
+            Err(TopologyError::NotFound(_)) => {
+                self.refresh_for_unknown().await;
+                self.owner_in_topology(entity).await.ok()?
+            }
+        }?;
+        self.upstreams.iter().find(|u| u.id == owner).cloned()
+    }
+
+    async fn owner_in_topology(&self, entity: &EntityRef) -> Result<Option<String>, TopologyError> {
+        let topology = self.topology.read().await;
+        topology
+            .owner_of(entity)
+            .map(|owner| owner.map(str::to_owned))
     }
 
     /// The answer to `request`, which is outside the API or goes through
@@ -417,25 +420,9 @@ impl Federation {
     {
         let uri = api_uri(request.extensions());
         let path = uri.path();
-        let (parts, body) = request.into_parts();
-        let destination = self.destination(&parts, path).await;
-        let request = Request::from_parts(parts, body);
-        match destination {
+        match self.destination(path).await {
             Destination::Routes => self.combined(request, routes, path).await,
             Destination::Upstream(upstream) => upstream.forward(request).await,
-            Destination::Owner(owner, key) => {
-                let (parts, body) = request.into_parts();
-                let response = owner
-                    .forward(Request::from_parts(parts.clone(), body))
-                    .await;
-                if response.status() == StatusCode::NOT_FOUND
-                    && lacks_entity(&owner, &parts, path, &key).await
-                {
-                    self.owners_mut().remove(&key);
-                }
-                response
-            }
-            Destination::Answer(response) => response,
             Destination::Locks => locks::handle(self, request, routes).await,
         }
     }
@@ -448,14 +435,12 @@ enum Rule {
     Root,
     /// All of it goes to the upstream of the route.
     Route(ForwardRoute),
-    /// [`ForwardRoute::Entities`], unless the server holds areas.
-    Areas,
     /// [`ForwardRoute::Collections`], unless the server holds updates.
     Updates,
-    /// A list of entities, which the routes answer and the upstreams add to.
+    /// A list of entities, which the routes answer from the topology.
     Entities,
-    /// [`ForwardRoute::Entities`]: below an entity of a collection, such as
-    /// `components`, unless the server holds it.
+    /// Below an entity of a collection, such as `components`: to the owner
+    /// of the entity if it is an upstream's.
     Entity(&'static str),
 }
 
@@ -466,7 +451,7 @@ impl Rule {
         match self {
             Self::Root => None,
             Self::Route(route) => Some(route),
-            Self::Areas | Self::Entities | Self::Entity(_) => Some(ForwardRoute::Entities),
+            Self::Entities | Self::Entity(_) => Some(ForwardRoute::Entities),
             Self::Updates => Some(ForwardRoute::Collections),
         }
     }

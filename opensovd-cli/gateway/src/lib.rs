@@ -761,4 +761,73 @@ mod tests {
             .unwrap()
             .unwrap();
     }
+
+    async fn http_get(address: SocketAddr, path: &str) -> String {
+        let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+        let request =
+            format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).await.unwrap();
+        String::from_utf8(response).unwrap()
+    }
+
+    #[tokio::test]
+    async fn entities_of_an_upstream_that_went_down_stay_listed_and_answer_504() {
+        let (upstream, upstream_stop, upstream_task) = start_upstream("remote").await;
+        let file = upstream_file("down", &format!("http://{upstream}/remote/v1"));
+        let reservation = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = reservation.local_addr().unwrap();
+        let url = format!("http://{address}/sovd");
+        let cli = cli::try_parse_from([
+            OsStr::new("gateway"),
+            OsStr::new("--url"),
+            OsStr::new(&url),
+            OsStr::new("--upstream-config"),
+            file.as_os_str(),
+        ])
+        .unwrap();
+        let (stop, stopped) = oneshot::channel();
+        drop(reservation);
+        let task = tokio::spawn(
+            Gateway::new(cli)
+                .topology(Topology::default())
+                .shutdown(async {
+                    let _ = stopped.await;
+                })
+                .run(),
+        );
+        let components = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if tokio::net::TcpStream::connect(address).await.is_ok() {
+                    break http_get(address, "/sovd/v1/components").await;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("gateway started");
+        std::fs::remove_file(&file).unwrap();
+        assert!(components.contains("\"id\":\"remote\""), "{components}");
+
+        upstream_stop.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), upstream_task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+
+        let components = http_get(address, "/sovd/v1/components").await;
+        assert!(components.contains("\"id\":\"remote\""), "{components}");
+        let faults = http_get(address, "/sovd/v1/components/remote/faults").await;
+        assert!(faults.starts_with("HTTP/1.1 504"), "{faults}");
+        assert!(faults.contains("server-unavailable"), "{faults}");
+
+        stop.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    }
 }

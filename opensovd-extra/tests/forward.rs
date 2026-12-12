@@ -72,12 +72,18 @@ fn upstream_list(path: &str, authorization: Option<&str>) -> Option<Response<Ful
                 {"id":"ecu","name":"The CDA's ecu","href":"http://cda:20002/vehicle/v15/components/ecu"}
             ],"x-sovd2uds-can-ecus":[]}"#
         }
+        "/apps" => {
+            br#"{"items":[
+                {"id":"sovd2uds","name":"The CDA","href":"http://cda:20002/vehicle/v15/apps/sovd2uds"}
+            ]}"#
+        }
+        "/areas" => br"{}",
         _ => return None,
     };
-    let (status, body) = if authorization == Some("Bearer refused") {
-        (401, &b"{}"[..])
-    } else {
-        (200, body)
+    let (status, body) = match path {
+        _ if authorization == Some("Bearer refused") => (401, &b"{}"[..]),
+        "/areas" => (404, body),
+        _ => (200, body),
     };
     Some(
         Response::builder()
@@ -211,6 +217,8 @@ async fn start_topology(
     };
 
     let federation = Federation::new(vec![service], topology.clone()).unwrap();
+    federation.sync().await;
+    upstream.seen.lock().unwrap().clear();
     let mut builder = Server::builder()
         .base_uri(base)
         .unwrap()
@@ -445,7 +453,7 @@ async fn a_tag_filter_covers_the_upstreams_entities() {
 #[rstest]
 #[timeout(std::time::Duration::from_secs(10))]
 #[tokio::test]
-async fn lists_stand_without_an_answer_from_the_upstream() {
+async fn lists_come_from_the_topology_without_asking_the_upstream() {
     let server = start(None).await;
     let path = "/sovd/v1/components";
 
@@ -453,7 +461,7 @@ async fn lists_stand_without_an_answer_from_the_upstream() {
 
     assert_eq!(reply.status, 200);
     let ids: Vec<_> = entities(&reply).into_iter().map(|(id, _)| id).collect();
-    assert_eq!(ids, ["ecu", "gateway"]);
+    assert_eq!(ids, ["ecu", "gateway", "flxc1000"]);
 }
 
 #[rstest]
@@ -491,7 +499,6 @@ async fn an_empty_server_advertises_the_entities_of_the_upstream(
 /// What the topology holds is the server's, what it does not goes upstream.
 #[rstest]
 #[case("/sovd/v1/updates", "/updates")]
-#[case("/sovd/v1/areas", "/areas")]
 #[timeout(std::time::Duration::from_secs(10))]
 #[tokio::test]
 async fn the_server_wins_over_the_upstream_with_what_it_holds(
@@ -507,6 +514,20 @@ async fn the_server_wins_over_the_upstream_with_what_it_holds(
     send(&empty, Method::GET, path, None, b"").await;
     let seen = empty.upstream.seen();
     assert_eq!(seen.last().unwrap().uri, upstream_path);
+}
+
+/// A list of areas is the server's, from the topology, also if it holds none.
+#[rstest]
+#[timeout(std::time::Duration::from_secs(10))]
+#[tokio::test]
+async fn areas_are_listed_from_the_topology() {
+    let empty = start_topology(Topology::default(), "/sovd", None, None).await;
+
+    let reply = send(&empty, Method::GET, "/sovd/v1/areas", None, b"").await;
+
+    assert_eq!(reply.status, 200);
+    assert_eq!(entities(&reply).len(), 0);
+    assert!(empty.upstream.seen().is_empty());
 }
 
 /// The server-level collections of ISO 17978-3 Table 8 and Table 53 besides
@@ -669,7 +690,7 @@ const ROUTE_REQUESTS: [(ForwardRoute, Method, &str, u16); 17] = [
     (
         ForwardRoute::Entities,
         Method::POST,
-        "/sovd/v1/apps/cda_app/locks",
+        "/sovd/v1/apps/sovd2uds/locks",
         404,
     ),
     (

@@ -3,6 +3,8 @@
 
 //! Downstream-style use of the public proxy and federation API only.
 
+#![expect(clippy::unwrap_used)]
+
 use std::convert::Infallible;
 use std::io::Write;
 use std::time::Duration;
@@ -16,6 +18,56 @@ use opensovd_extra::{Federation, Upstream, UpstreamProxy};
 use opensovd_server::Server;
 use tokio::net::TcpListener;
 
+async fn serve_upstream(stream: tokio::net::TcpStream) {
+    let service = hyper::service::service_fn(|request: Request<hyper::body::Incoming>| async {
+        // what the gateway lists at start
+        if request.method() == "GET" {
+            let (status, body) = match request.uri().path() {
+                "/vehicle/v15/components" => (
+                    StatusCode::OK,
+                    r#"{"items":[{"id":"remote","name":"Remote","href":"http://cda/remote"}]}"#,
+                ),
+                _ => (StatusCode::NOT_FOUND, "{}"),
+            };
+            return Ok::<_, Infallible>(
+                Response::builder()
+                    .status(status)
+                    .header("content-type", "application/json")
+                    .body(Full::new(Bytes::from(body)))
+                    .unwrap(),
+            );
+        }
+        assert_eq!(request.method(), "PUT");
+        assert_eq!(request.uri(), "/vehicle/v15/components/remote/data?x=1");
+        assert_eq!(
+            request.headers().get("authorization").unwrap(),
+            "Bearer client"
+        );
+        let body = request.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(body, Bytes::from_static(b"request body"));
+
+        let json = br#"{ "/vehicle/v15/key":"/vehicle/v15/x", "data":"/vehicle/v15/y", "href":"http:\/\/cda\/vehicle\/v15\/components\/remote", "n":1.10 }"#;
+        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gzip.write_all(json).unwrap();
+        let encoded = gzip.finish().unwrap();
+        Ok::<_, Infallible>(
+            Response::builder()
+                .status(StatusCode::ACCEPTED)
+                .header("content-type", "application/json")
+                .header("content-encoding", "gzip")
+                .header("content-length", encoded.len())
+                .header("location", "http://cda/vehicle/v15/components/remote")
+                .header("connection", "x-hop")
+                .header("x-hop", "private")
+                .body(Full::new(Bytes::from(encoded)))
+                .unwrap(),
+        )
+    });
+    let _ = hyper::server::conn::http1::Builder::new()
+        .serve_connection(TokioIo::new(stream), service)
+        .await;
+}
+
 #[tokio::test]
 #[expect(
     clippy::default_trait_access,
@@ -25,46 +77,18 @@ async fn a_public_http_proxy_is_installed_through_federation() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let upstream_server = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
-        let service = hyper::service::service_fn(|request: Request<hyper::body::Incoming>| async {
-            assert_eq!(request.method(), "PUT");
-            assert_eq!(request.uri(), "/vehicle/v15/components/remote/data?x=1");
-            assert_eq!(
-                request.headers().get("authorization").unwrap(),
-                "Bearer client"
-            );
-            let body = request.into_body().collect().await.unwrap().to_bytes();
-            assert_eq!(body, Bytes::from_static(b"request body"));
-
-            let json = br#"{ "/vehicle/v15/key":"/vehicle/v15/x", "data":"/vehicle/v15/y", "href":"http:\/\/cda\/vehicle\/v15\/components\/remote", "n":1.10 }"#;
-            let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
-            gzip.write_all(json).unwrap();
-            let encoded = gzip.finish().unwrap();
-            Ok::<_, Infallible>(
-                Response::builder()
-                    .status(StatusCode::ACCEPTED)
-                    .header("content-type", "application/json")
-                    .header("content-encoding", "gzip")
-                    .header("content-length", encoded.len())
-                    .header("location", "http://cda/vehicle/v15/components/remote")
-                    .header("connection", "x-hop")
-                    .header("x-hop", "private")
-                    .body(Full::new(Bytes::from(encoded)))
-                    .unwrap(),
-            )
-        });
-        hyper::server::conn::http1::Builder::new()
-            .serve_connection(TokioIo::new(stream), service)
-            .await
-            .unwrap();
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            tokio::spawn(serve_upstream(stream));
+        }
     });
 
     let base = format!("http://{addr}/vehicle/v15/").parse().unwrap();
     let proxy = UpstreamProxy::new(&base, Duration::from_secs(1)).unwrap();
     let upstream = Upstream::new(proxy.into_service());
-    let layer = Federation::new(vec![upstream], Default::default())
-        .unwrap()
-        .into_layer();
+    let federation = Federation::new(vec![upstream], Default::default()).unwrap();
+    federation.sync().await;
+    let layer = federation.into_layer();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let gateway_addr = listener.local_addr().unwrap();
     let gateway = Server::builder()
