@@ -72,7 +72,7 @@ async fn run(cli: cli::Cli) -> anyhow::Result<()> {
         "{}", cli::ABOUT);
     let args = &cli.server;
 
-    let mut builder = Server::builder();
+    let mut builder = Server::builder().trusted_proxies(args.trusted_proxies().iter().copied());
     if let Some(auth) = args.auth()? {
         builder = builder.auth(auth);
     }

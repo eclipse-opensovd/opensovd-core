@@ -52,6 +52,18 @@ def test_tls_client_auth(request, crate_binary, monkeypatch):
     assert "--tls-client-ca" in out
 
 
+def test_trusted_proxy_list_is_comma_separated(request, crate_binary, monkeypatch):
+    monkeypatch.setenv("SOVD_TRUSTED_PROXY", "127.0.0.0/8,::1,192.168.1.1")
+    spawn_process(request.config, URL, LISTENING_PATTERN, crate=crate_binary).close()
+
+
+def test_invalid_trusted_proxy(request, crate_binary, monkeypatch):
+    monkeypatch.setenv("SOVD_TRUSTED_PROXY", "10.0.0.0/8,nonsense")
+    code, out = run(request, crate_binary, *URL)
+    assert code == 2
+    assert "--trusted-proxy" in out
+
+
 def test_serve_dir(request, crate_binary, monkeypatch):
     monkeypatch.setenv("SOVD_SERVE_DIR", "nocolon")
     code, out = run(request, crate_binary, *URL)
