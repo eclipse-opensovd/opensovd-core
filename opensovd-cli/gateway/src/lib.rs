@@ -311,6 +311,13 @@ mod tests {
 
     use super::*;
 
+    /// A file that lists `url` as the only upstream.
+    fn upstream_file(name: &str, url: &str) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!("{}-{name}.toml", std::process::id()));
+        std::fs::write(&path, format!("[[upstream]]\nurl = \"{url}\"\n")).unwrap();
+        path
+    }
+
     /// Authenticates the token `ok` only.
     struct OkToken;
 
@@ -450,8 +457,15 @@ mod tests {
         let reservation = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = reservation.local_addr().unwrap();
         let url = format!("http://{address}/sovd");
-        let cli =
-            cli::try_parse_from(["gateway", "--url", &url, "--upstream-url", &upstream]).unwrap();
+        let file = upstream_file("authorize", &upstream);
+        let cli = cli::try_parse_from([
+            OsStr::new("gateway"),
+            OsStr::new("--url"),
+            OsStr::new(&url),
+            OsStr::new("--upstream-config"),
+            file.as_os_str(),
+        ])
+        .unwrap();
         let (stop, stopped) = oneshot::channel();
         drop(reservation);
         let task = tokio::spawn(
@@ -464,6 +478,7 @@ mod tests {
                 .run(),
         );
         let issued = post(address, "/sovd/v1/authorize").await;
+        std::fs::remove_file(&file).unwrap();
         assert!(issued.starts_with("HTTP/1.1 200"), "{issued}");
         assert!(issued.ends_with("issued"), "{issued}");
         // Only the route the authorizer names is open.
@@ -566,8 +581,15 @@ mod tests {
         let address = reservation.local_addr().unwrap();
         let url = format!("http://{address}/sovd");
         let remote = format!("http://{upstream_addr}/remote/v1");
-        let cli =
-            cli::try_parse_from(["gateway", "--url", &url, "--upstream-url", &remote]).unwrap();
+        let file = upstream_file("topology", &remote);
+        let cli = cli::try_parse_from([
+            OsStr::new("gateway"),
+            OsStr::new("--url"),
+            OsStr::new(&url),
+            OsStr::new("--upstream-config"),
+            file.as_os_str(),
+        ])
+        .unwrap();
         let provider = DataProviderBuilder::new()
             .read_data(
                 "example.version",
@@ -605,6 +627,7 @@ mod tests {
         })
         .await
         .expect("gateway started");
+        std::fs::remove_file(&file).unwrap();
         assert!(response.starts_with("HTTP/1.1 200"), "{response}");
         assert!(response.contains("\"id\":\"local\""), "{response}");
         assert!(response.contains("\"id\":\"remote\""), "{response}");

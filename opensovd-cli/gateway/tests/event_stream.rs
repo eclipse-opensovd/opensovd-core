@@ -6,6 +6,7 @@
 
 #![expect(clippy::unwrap_used)]
 
+use std::ffi::OsStr;
 use std::time::Duration;
 
 use opensovd_core::Topology;
@@ -75,8 +76,16 @@ async fn events_of_an_upstream_reach_the_client_unbuffered() {
     let reservation = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = reservation.local_addr().unwrap();
     let url = format!("http://{address}/sovd");
-    let options =
-        cli::try_parse_from(["gateway", "--url", &url, "--upstream-url", &upstream_url]).unwrap();
+    let file = std::env::temp_dir().join(format!("{}-event-stream.toml", std::process::id()));
+    std::fs::write(&file, format!("[[upstream]]\nurl = \"{upstream_url}\"\n")).unwrap();
+    let options = cli::try_parse_from([
+        OsStr::new("gateway"),
+        OsStr::new("--url"),
+        OsStr::new(&url),
+        OsStr::new("--upstream-config"),
+        file.as_os_str(),
+    ])
+    .unwrap();
     let (stop, stopped) = oneshot::channel::<()>();
     drop(reservation);
     let gateway = tokio::spawn(
@@ -97,6 +106,7 @@ async fn events_of_an_upstream_reach_the_client_unbuffered() {
     })
     .await
     .expect("gateway started");
+    std::fs::remove_file(&file).unwrap();
 
     let request = "GET /sovd/v1/components/ecu/x-events HTTP/1.1\r\nHost: localhost\r\n\r\n";
     client.write_all(request.as_bytes()).await.unwrap();

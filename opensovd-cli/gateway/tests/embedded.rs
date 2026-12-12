@@ -3,6 +3,8 @@
 
 //! Use the gateway through its public API, as an embedding application does.
 
+use std::ffi::OsStr;
+
 use opensovd_core::{Component, Topology};
 use opensovd_gateway::{Gateway, cli};
 use opensovd_models::data::DataCategory;
@@ -24,12 +26,14 @@ async fn application_supplies_a_topology_and_handles_configuration_errors() {
         .write()
         .await
         .add_component(Component::new("component", "Component").with_data_provider(provider));
+    let file = std::env::temp_dir().join(format!("{}-embedded.toml", std::process::id()));
+    std::fs::write(&file, "[[upstream]]\nurl = \"https://127.0.0.1:1/sovd\"\n").unwrap();
     let options = cli::try_parse_from([
-        "gateway",
-        "--url",
-        "http://127.0.0.1:0/sovd",
-        "--upstream-url",
-        "https://127.0.0.1:1/sovd",
+        OsStr::new("gateway"),
+        OsStr::new("--url"),
+        OsStr::new("http://127.0.0.1:0/sovd"),
+        OsStr::new("--upstream-config"),
+        file.as_os_str(),
     ])
     .unwrap();
     let error = Gateway::new(options)
@@ -38,5 +42,6 @@ async fn application_supplies_a_topology_and_handles_configuration_errors() {
         .run()
         .await
         .unwrap_err();
-    assert!(error.to_string().contains("http:// URL"), "{error}");
+    std::fs::remove_file(&file).unwrap();
+    assert!(format!("{error:#}").contains("http:// URL"), "{error:#}");
 }

@@ -15,6 +15,14 @@ use opensovd_server::UpstreamFile;
 pub const ABOUT: &str = "OpenSOVD Gateway Server";
 const UPSTREAM_HEADING: &str = "Upstream Options";
 
+/// Seconds an upstream gets to connect, unless its entry in the file says
+/// otherwise.
+const DEFAULT_CONNECT_TIMEOUT: u64 = 5;
+
+/// Seconds an upstream gets to answer a discovery request, unless its entry
+/// in the file says otherwise.
+const DEFAULT_DISCOVERY_TIMEOUT: u64 = 5;
+
 const VERSION_STRING: &str = concat!(
     env!("VERSION"),
     " (",
@@ -69,8 +77,9 @@ Examples:
   opensovd-gateway --url http://0.0.0.0:7690/sovd --mdns-id ABC123456789 --mdns-interface eth1
 ",
         "
-  # Forward what the gateway does not serve to a classic diagnostic adapter (CDA)
-  opensovd-gateway --mock --upstream-url http://localhost:20002/vehicle/v15
+  # Forward what the gateway does not serve to the upstreams listed in a TOML file,
+  # such as a classic diagnostic adapter (CDA)
+  opensovd-gateway --mock --upstream-config upstreams.toml
 ",
     ]
     .concat()
@@ -97,78 +106,45 @@ where
 
 #[derive(Args)]
 pub struct UpstreamArgs {
-    /// Base URL of an upstream SOVD server's API, such as the classic
-    /// diagnostic adapter at http://localhost:20002/vehicle/v15. Repeat it,
-    /// or separate URLs by commas, for several upstreams. To connect over a
-    /// Unix domain socket, give unix:<socket>[:<base path>], such as
-    /// unix:///run/cda.sock:/vehicle/v15.
+    /// TOML file that lists the upstream SOVD servers, in the order of its
+    /// [[upstream]] tables. Each table has a `url` and optionally
+    /// `connect_timeout` and `discovery_timeout` in seconds. The `url` is the
+    /// base URL of the upstream's API, such as the classic diagnostic adapter
+    /// at http://localhost:20002/vehicle/v15, or unix:<socket>[:<base path>],
+    /// such as unix:///run/cda.sock:/vehicle/v15, to connect over a Unix
+    /// domain socket. The connect timeout, 5 seconds by default, limits
+    /// connecting. The discovery timeout, 5 seconds by default, limits what
+    /// the gateway asks an upstream to find out what it has: `/`,
+    /// `/components` and `/apps`, which it combines with its own, and, with
+    /// several upstreams, which of them has an entity. Without an answer in
+    /// time, the lists and `/` go on with the others, and the upstream
+    /// answers 504 for an entity no upstream before it has, as it may have
+    /// the entity.
     ///
-    /// Requests the gateway does not serve itself go to the upstream, and its
-    /// responses are returned with their references to it pointing at the
-    /// gateway:
-    /// entities the gateway does not hold,
-    /// functions, custom collections, and locks. The path
-    /// below the gateway's API version is appended to this URL. Unset or empty,
-    /// the gateway answers everything itself.
+    /// Requests the gateway does not serve itself go to the upstreams, and
+    /// their responses are returned with their references to them pointing at
+    /// the gateway: entities the gateway does not hold, functions, custom
+    /// collections, and locks. The path below the gateway's API version is
+    /// appended to the upstream's URL. Without this option, the gateway
+    /// answers everything itself.
     ///
     /// All upstreams serve their entities, whose ids have to be unique across
-    /// them; if several have an id, the first of them in the given order
-    /// answers for it. A vehicle lock is acquired
-    /// on all upstreams. Everything else goes to the first upstream.
-    #[arg(
-        help_heading = UPSTREAM_HEADING,
-        long = "upstream-url",
-        value_name = "URL",
-        env = "SOVD_UPSTREAM_URL",
-        value_delimiter = ','
-    )]
-    pub upstream_url: Vec<String>,
-
-    /// TOML file that lists the upstreams instead of --upstream-url, in the
-    /// order of its [[upstream]] tables, each with a `url` and optionally
-    /// `connect_timeout` and `discovery_timeout` in seconds, which replace
-    /// the --upstream-*-timeout options for that upstream. The options apply
-    /// to the upstreams that leave a timeout out.
+    /// them; if several have an id, the first of them in the file answers for
+    /// it. A vehicle lock is acquired on all upstreams. Everything else goes
+    /// to the first upstream.
     #[arg(
         help_heading = UPSTREAM_HEADING,
         long = "upstream-config",
         value_name = "FILE",
-        env = "SOVD_UPSTREAM_CONFIG",
-        conflicts_with = "upstream_url"
+        env = "SOVD_UPSTREAM_CONFIG"
     )]
     pub upstream_config: Option<PathBuf>,
-
-    /// Timeout for connecting to the upstream.
-    #[arg(
-        help_heading = UPSTREAM_HEADING,
-        long = "upstream-connect-timeout",
-        value_name = "SECONDS",
-        env = "SOVD_UPSTREAM_CONNECT_TIMEOUT",
-        default_value_t = 5
-    )]
-    pub upstream_connect_timeout: u64,
-
-    /// Timeout for what the gateway asks an upstream to find out what it has:
-    /// `/`, `/components` and `/apps`, which it combines with its own, and,
-    /// with several upstreams, which of them has an entity. Without an answer
-    /// in time, the lists and `/` go on with the others, and the upstream
-    /// answers 504 for an entity no upstream before it has, as it may have
-    /// the entity.
-    #[arg(
-        help_heading = UPSTREAM_HEADING,
-        long = "upstream-discovery-timeout",
-        value_name = "SECONDS",
-        env = "SOVD_UPSTREAM_DISCOVERY_TIMEOUT",
-        default_value_t = 5
-    )]
-    pub upstream_discovery_timeout: u64,
 }
 
 /// The upstreams of validated [`UpstreamArgs`].
 pub struct UpstreamConfig {
-    /// The upstreams, in the order of `--upstream-url` or of the file, which
-    /// decides between equal entity ids and makes the first take what has a
-    /// single answer.
+    /// The upstreams, in the order of the file, which decides between equal
+    /// entity ids and makes the first take what has a single answer.
     pub upstreams: Vec<UpstreamSpec>,
 }
 
@@ -210,94 +186,47 @@ impl std::fmt::Display for Endpoint {
 }
 
 impl UpstreamArgs {
-    /// The validated upstreams.
+    /// The validated upstreams, none without `--upstream-config`.
     ///
     /// # Errors
     ///
-    /// Returns an error naming the option whose value is invalid.
+    /// Returns an error naming the file and the upstream whose entry is
+    /// invalid.
     pub fn config(&self) -> anyhow::Result<UpstreamConfig> {
-        let upstreams = match &self.upstream_config {
-            Some(path) => self.file_upstreams(path)?,
-            None => self.url_upstreams()?,
+        let Some(path) = &self.upstream_config else {
+            return Ok(UpstreamConfig {
+                upstreams: Vec::new(),
+            });
         };
-        // The same upstream twice would take a vehicle lock twice.
-        for (at, upstream) in upstreams.iter().enumerate() {
-            let url = &upstream.endpoint;
+        let file = path.display();
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("cannot read --upstream-config {file}"))?;
+        let parsed = UpstreamFile::parse(&text)
+            .with_context(|| format!("invalid --upstream-config {file}"))?;
+        let mut upstreams: Vec<UpstreamSpec> = Vec::new();
+        for (at, entry) in parsed.upstream.iter().enumerate() {
+            let number = at.saturating_add(1);
+            let endpoint = upstream_url(&entry.url)
+                .with_context(|| format!("invalid upstream {number} in {file}"))?;
+            // The same upstream twice would take a vehicle lock twice.
             anyhow::ensure!(
                 !upstreams
                     .iter()
-                    .take(at)
-                    .any(|before| same_url(&before.endpoint, url)),
-                "{} {url} is given more than once",
-                self.upstream_config
-                    .as_ref()
-                    .map_or("--upstream-url".to_owned(), |path| format!(
-                        "--upstream-config {}:",
-                        path.display()
-                    ))
+                    .any(|before| same_url(&before.endpoint, &endpoint)),
+                "upstream {number} in {file}: url {endpoint} is given more than once"
             );
+            upstreams.push(UpstreamSpec {
+                endpoint,
+                connect_timeout: Duration::from_secs(
+                    entry.connect_timeout.unwrap_or(DEFAULT_CONNECT_TIMEOUT),
+                ),
+                discovery_timeout: Duration::from_secs(
+                    entry.discovery_timeout.unwrap_or(DEFAULT_DISCOVERY_TIMEOUT),
+                ),
+            });
         }
         Ok(UpstreamConfig { upstreams })
     }
-
-    fn url_upstreams(&self) -> anyhow::Result<Vec<UpstreamSpec>> {
-        Ok(upstream_urls(&self.upstream_url)?
-            .into_iter()
-            .map(|endpoint| self.spec(endpoint, None, None))
-            .collect())
-    }
-
-    fn file_upstreams(&self, path: &std::path::Path) -> anyhow::Result<Vec<UpstreamSpec>> {
-        let text = std::fs::read_to_string(path)
-            .with_context(|| format!("cannot read --upstream-config {}", path.display()))?;
-        let file = UpstreamFile::parse(&text)
-            .with_context(|| format!("invalid --upstream-config {}", path.display()))?;
-        file.upstream
-            .iter()
-            .enumerate()
-            .map(|(at, upstream)| {
-                let endpoint = upstream_url(&upstream.url).with_context(|| {
-                    format!(
-                        "invalid upstream {} in {}",
-                        at.saturating_add(1),
-                        path.display()
-                    )
-                })?;
-                Ok(self.spec(
-                    endpoint,
-                    upstream.connect_timeout,
-                    upstream.discovery_timeout,
-                ))
-            })
-            .collect()
-    }
-
-    /// An upstream with the timeouts given, in seconds, and the options for
-    /// the others.
-    fn spec(
-        &self,
-        endpoint: Endpoint,
-        connect: Option<u64>,
-        discovery: Option<u64>,
-    ) -> UpstreamSpec {
-        UpstreamSpec {
-            endpoint,
-            connect_timeout: Duration::from_secs(connect.unwrap_or(self.upstream_connect_timeout)),
-            discovery_timeout: Duration::from_secs(
-                discovery.unwrap_or(self.upstream_discovery_timeout),
-            ),
-        }
-    }
-}
-
-/// The URLs of `--upstream-url`, if there are upstreams. Empty values mean
-/// none, as a deployment may set `SOVD_UPSTREAM_URL` to an empty string to
-/// leave it out.
-fn upstream_urls(urls: &[String]) -> anyhow::Result<Vec<Endpoint>> {
-    urls.iter()
-        .filter(|url| !url.is_empty())
-        .map(|url| upstream_url(url))
-        .collect()
 }
 
 fn upstream_url(url: &str) -> anyhow::Result<Endpoint> {
@@ -308,22 +237,17 @@ fn upstream_url(url: &str) -> anyhow::Result<Endpoint> {
     #[cfg(not(unix))]
     anyhow::ensure!(
         !url.starts_with("unix:"),
-        "--upstream-url {url}: Unix domain sockets are not supported on this platform"
+        "url {url}: Unix domain sockets are not supported on this platform"
     );
-    let uri: Uri = url
-        .parse()
-        .with_context(|| format!("invalid --upstream-url {url}"))?;
+    let uri: Uri = url.parse().with_context(|| format!("invalid url {url}"))?;
     anyhow::ensure!(
         uri.scheme_str() == Some("http"),
-        "--upstream-url must be an http:// URL, got {url}"
+        "url must be an http:// URL, got {url}"
     );
-    anyhow::ensure!(
-        uri.query().is_none(),
-        "--upstream-url must not have a query"
-    );
+    anyhow::ensure!(uri.query().is_none(), "url must not have a query");
     anyhow::ensure!(
         uri.authority().is_some(),
-        "--upstream-url must include host:port, got {url}"
+        "url must include host:port, got {url}"
     );
     Ok(Endpoint::Tcp(uri))
 }
@@ -343,23 +267,17 @@ fn unix_socket_upstream_url(url: &str, rest: &str) -> anyhow::Result<Endpoint> {
     let abstract_name = cfg!(target_os = "linux") && socket.starts_with('@');
     anyhow::ensure!(
         socket.starts_with('/') || abstract_name,
-        "--upstream-url must name the socket as an absolute path, got {url}"
+        "url must name the socket as an absolute path, got {url}"
     );
     let socket = normal_socket(socket, abstract_name);
-    anyhow::ensure!(
-        socket.len() > 1,
-        "--upstream-url must name the socket, got {url}"
-    );
+    anyhow::ensure!(socket.len() > 1, "url must name the socket, got {url}");
     // Built now so that a socket the platform cannot address, such as one too
     // long for it, fails at startup rather than on every request.
-    socket_address(&socket).with_context(|| format!("invalid socket in --upstream-url {url}"))?;
-    anyhow::ensure!(
-        !base.contains(['?', '#']),
-        "--upstream-url must not have a query"
-    );
+    socket_address(&socket).with_context(|| format!("invalid socket in url {url}"))?;
+    anyhow::ensure!(!base.contains(['?', '#']), "url must not have a query");
     if !base.is_empty() {
         base.parse::<http::uri::PathAndQuery>()
-            .with_context(|| format!("invalid base path in --upstream-url {url}"))?;
+            .with_context(|| format!("invalid base path in url {url}"))?;
     }
     Ok(Endpoint::UnixSocket { socket, base })
 }
@@ -446,11 +364,6 @@ mod tests {
         );
     }
 
-    fn urls(urls: &[&str]) -> anyhow::Result<Vec<Endpoint>> {
-        let urls: Vec<_> = urls.iter().map(ToString::to_string).collect();
-        upstream_urls(&urls)
-    }
-
     #[test]
     fn every_option_has_an_env_var_named_after_it() {
         for arg in Cli::command().get_arguments() {
@@ -458,14 +371,6 @@ mod tests {
             let env = format!("SOVD_{}", long.to_uppercase().replace('-', "_"));
             assert_eq!(arg.get_env(), Some(OsStr::new(&env)), "--{long}");
         }
-    }
-
-    #[test]
-    fn unset_or_empty_urls_mean_no_upstream() {
-        assert_eq!(urls(&[]).unwrap(), Vec::<Endpoint>::new());
-        assert_eq!(urls(&[""]).unwrap(), Vec::<Endpoint>::new());
-        assert_eq!(urls(&["http://a:1", "", "http://b:2"]).unwrap().len(), 2);
-        assert!(urls(&["http://["]).is_err());
     }
 
     #[test]
@@ -582,42 +487,6 @@ mod tests {
         assert!(upstream_url(&format!("unix:@{}", "s".repeat(200))).is_err());
     }
 
-    #[test]
-    fn an_upstream_may_be_given_once_only() {
-        let config = |urls: &[&str]| {
-            UpstreamArgs {
-                upstream_url: urls.iter().map(ToString::to_string).collect(),
-                upstream_config: None,
-                upstream_connect_timeout: 5,
-                upstream_discovery_timeout: 5,
-            }
-            .config()
-        };
-
-        assert!(config(&["http://a:1/x", "http://b:1/x"]).is_ok());
-        let error = config(&["http://a:1/x", "http://A:1/x/"]).err().unwrap();
-        assert_eq!(
-            error.to_string(),
-            "--upstream-url http://A:1/x/ is given more than once"
-        );
-    }
-
-    #[test]
-    fn the_config_file_and_upstream_urls_exclude_each_other() {
-        let parse = |args: &[&str]| try_parse_from(["gateway"].iter().chain(args));
-
-        assert!(parse(&["--upstream-config", "u.toml"]).is_ok());
-        let error = parse(&[
-            "--upstream-config",
-            "u.toml",
-            "--upstream-url",
-            "http://a:1/x",
-        ])
-        .err()
-        .unwrap();
-        assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
-    }
-
     fn file_config(name: &str, text: &str) -> anyhow::Result<UpstreamConfig> {
         let path = std::env::temp_dir().join(format!("{}-{name}.toml", std::process::id()));
         std::fs::write(&path, text)?;
@@ -632,7 +501,26 @@ mod tests {
     }
 
     #[test]
-    fn the_config_file_overrides_timeouts_per_upstream_in_file_order() {
+    fn without_a_config_file_there_are_no_upstreams() {
+        let cli = try_parse_from(["gateway"]).unwrap();
+        assert!(cli.upstream.config().unwrap().upstreams.is_empty());
+    }
+
+    #[test]
+    fn the_config_file_is_the_only_upstream_option() {
+        for option in [
+            "--upstream-url",
+            "--upstream-connect-timeout",
+            "--upstream-discovery-timeout",
+            "--upstream-request-timeout",
+        ] {
+            let error = try_parse_from(["gateway", option, "5"]).err().unwrap();
+            assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
+        }
+    }
+
+    #[test]
+    fn the_config_file_sets_timeouts_per_upstream_in_file_order() {
         let config = file_config(
             "order",
             "[[upstream]]\nurl = \"http://b:2/x\"\nconnect_timeout = 1\n\n\
@@ -652,19 +540,47 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn the_config_file_takes_unix_socket_urls() {
+        let config = file_config(
+            "unix",
+            "[[upstream]]\nurl = \"unix:///run/cda.sock:/vehicle/v15\"\n",
+        )
+        .unwrap();
+
+        let [upstream] = &config.upstreams[..] else {
+            panic!("one upstream")
+        };
+        assert_eq!(
+            upstream.endpoint,
+            Endpoint::UnixSocket {
+                socket: "/run/cda.sock".to_owned(),
+                base: "/vehicle/v15".to_owned(),
+            }
+        );
+    }
+
+    #[test]
     fn a_bad_config_file_is_refused() {
         let error =
             |name: &str, text: &str| format!("{:#}", file_config(name, text).err().unwrap());
 
         assert!(error("unknown", "[[upstream]]\nurl = \"http://a:1\"\nx = 1\n").contains('x'));
         assert!(error("nourl", "[[upstream]]\n").contains("url"));
-        assert!(error("scheme", "[[upstream]]\nurl = \"https://a:1\"\n").contains("upstream 1"));
+        let scheme = error(
+            "scheme",
+            "[[upstream]]\nurl = \"http://a:1\"\n[[upstream]]\nurl = \"https://a:1\"\n",
+        );
+        assert!(scheme.contains("invalid upstream 2 in "), "{scheme}");
+        assert!(scheme.contains("url must be an http:// URL"), "{scheme}");
+        let twice = error(
+            "twice",
+            "[[upstream]]\nurl = \"http://a:1/x\"\n[[upstream]]\nurl = \"http://A:1/x/\"\n",
+        );
+        assert!(twice.contains("upstream 2 in "), "{twice}");
         assert!(
-            error(
-                "twice",
-                "[[upstream]]\nurl = \"http://a:1/x\"\n[[upstream]]\nurl = \"http://A:1/x/\"\n"
-            )
-            .contains("more than once")
+            twice.ends_with("url http://A:1/x/ is given more than once"),
+            "{twice}"
         );
         let missing = try_parse_from(["gateway", "--upstream-config", "/nonexistent/u.toml"])
             .unwrap()
