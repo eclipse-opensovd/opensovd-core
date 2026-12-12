@@ -668,7 +668,7 @@ mod tests {
             &file,
             format!(
                 "[[upstream]]\nurl = \"http://{first}/remote/v1\"\n\n\
-                 [[upstream]]\nurl = \"http://{second}/remote/v1\"\nrequest_timeout = 0\n"
+                 [[upstream]]\nurl = \"http://{second}/remote/v1\"\n"
             ),
         )
         .unwrap();

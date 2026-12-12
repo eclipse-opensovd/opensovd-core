@@ -30,7 +30,6 @@ pub fn configured(config: &UpstreamConfig) -> anyhow::Result<Vec<Upstream>> {
                     UpstreamProxy::unix_socket(socket, base, upstream.connect_timeout)
                 }
             };
-            let proxy = proxy.request_timeout(upstream.request_timeout);
             Ok(Upstream::new(proxy.into_service())
                 .routes(routes)
                 .discovery_timeout(upstream.discovery_timeout))

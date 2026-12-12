@@ -78,10 +78,6 @@ use crate::ServerUri;
 /// the upstream sends it and decoded.
 const JSON_LIMIT: usize = 64 * 1024 * 1024;
 
-/// How long the upstream gets by default to answer a request with the head of
-/// its response.
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
-
 /// The content codings the proxy decodes: those of RFC 9110 8.4.1 but
 /// `compress`, and Brotli (RFC 7932).
 const DECODED: [&str; 4] = ["gzip", "x-gzip", "deflate", "br"];
@@ -111,8 +107,6 @@ pub struct UpstreamProxy {
     endpoint: String,
     /// Pooled HTTP client used to forward requests to the upstream.
     client: Transport,
-    /// How long the upstream gets to answer with the head of its response.
-    request_timeout: Option<Duration>,
 }
 
 #[derive(Clone)]
@@ -166,7 +160,6 @@ impl UpstreamProxy {
             base: url.path().trim_end_matches('/').to_owned(),
             endpoint: url.to_string(),
             client,
-            request_timeout: Some(REQUEST_TIMEOUT),
         })
     }
 
@@ -189,19 +182,7 @@ impl UpstreamProxy {
             base,
             endpoint,
             client: Transport::UnixSocket(client),
-            request_timeout: Some(REQUEST_TIMEOUT),
         }
-    }
-
-    /// Gives the upstream `timeout` to answer a request with the head of its
-    /// response, instead of 60 seconds, or no limit for `None`. The time
-    /// includes sending the request body. Without the head in time, the proxy
-    /// answers 504 with the vendor code `server-unavailable`; a response body
-    /// that follows the head in time is streamed however long it takes.
-    #[must_use]
-    pub fn request_timeout(mut self, timeout: Option<Duration>) -> Self {
-        self.request_timeout = timeout;
-        self
     }
 
     /// The proxy as a cloneable Tower service accepted by [`crate::Upstream::new`].
@@ -255,15 +236,7 @@ impl UpstreamProxy {
         let accepted = decodable(&parts.headers);
         parts.headers.insert(header::ACCEPT_ENCODING, accepted);
 
-        let request = self.client.request(Request::from_parts(parts, body));
-        let answer = match self.request_timeout {
-            Some(timeout) => tokio::time::timeout(timeout, request).await,
-            None => Ok(request.await),
-        };
-        let Ok(answer) = answer else {
-            tracing::warn!(target: "forwarding", upstream = %self.endpoint, "Upstream did not answer in time");
-            return crate::federation::server_unavailable("The upstream did not answer in time");
-        };
+        let answer = self.client.request(Request::from_parts(parts, body)).await;
         match answer {
             Ok(response) => {
                 let (mut parts, body) = response.into_parts();

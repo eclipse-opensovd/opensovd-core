@@ -10,7 +10,6 @@
 //! [[upstream]]
 //! url = "unix:///run/other.sock:/sovd"
 //! connect_timeout = 2
-//! request_timeout = 0
 //! ```
 //!
 //! The file only describes the upstreams. What a URL may be and what the
@@ -38,9 +37,6 @@ pub struct UpstreamEntry {
     /// Seconds to wait for the answer to a discovery request, instead of the
     /// server's default.
     pub discovery_timeout: Option<u64>,
-    /// Seconds to wait for the head of a forwarded request's response, 0 for
-    /// none, instead of the server's default.
-    pub request_timeout: Option<u64>,
 }
 
 /// An upstream configuration file that is not valid.
@@ -75,22 +71,20 @@ url = "http://a:1/x"
 url = "unix:/run/b.sock:/y"
 connect_timeout = 2
 discovery_timeout = 3
-request_timeout = 0
 "#,
         )
         .unwrap();
 
-        let entry = |url: &str, timeouts: [Option<u64>; 3]| UpstreamEntry {
+        let entry = |url: &str, timeouts: [Option<u64>; 2]| UpstreamEntry {
             url: url.to_owned(),
             connect_timeout: timeouts[0],
             discovery_timeout: timeouts[1],
-            request_timeout: timeouts[2],
         };
         assert_eq!(
             file.upstream,
             [
-                entry("http://a:1/x", [None; 3]),
-                entry("unix:/run/b.sock:/y", [Some(2), Some(3), Some(0)]),
+                entry("http://a:1/x", [None; 2]),
+                entry("unix:/run/b.sock:/y", [Some(2), Some(3)]),
             ]
         );
     }
@@ -120,7 +114,7 @@ request_timeout = 0
     #[test]
     fn timeouts_are_whole_seconds() {
         for value in ["-1", "1.5", "\"5\"", "true"] {
-            let text = format!("[[upstream]]\nurl = \"http://a\"\nrequest_timeout = {value}\n");
+            let text = format!("[[upstream]]\nurl = \"http://a\"\nconnect_timeout = {value}\n");
             assert!(UpstreamFile::parse(&text).is_err(), "{value}");
         }
     }

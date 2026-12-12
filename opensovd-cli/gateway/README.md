@@ -106,7 +106,7 @@ Links to the upstream's API refer to the gateway, so clients discover the upstre
 | `/x-*`, `/x-*/**` (custom collections)                             | upstream |
 | Everything else, including all paths below held entities           | gateway     |
 
-The gateway answers `/authorize` itself and never forwards it: with 404, as clients get tokens from their issuer, unless an embedding application serves it with `Auth::with_authorize`. The upstreams and their routes are logged at startup, at debug level. An upstream that is not available answers **504** with the `server-unavailable` vendor code: one that cannot be reached, that does not answer in time, before the one that has an entity or when none has it, or that does not start its response to a forwarded request within `--upstream-request-timeout`. An upstream that answers what the gateway cannot read answers **502** with the `upstream-invalid-response` vendor code. With `--auth-policy`, a forwarded request on a path the gateway does not route has no `route` in the policy input.
+The gateway answers `/authorize` itself and never forwards it: with 404, as clients get tokens from their issuer, unless an embedding application serves it with `Auth::with_authorize`. The upstreams and their routes are logged at startup, at debug level. An upstream that is not available answers **504** with the `server-unavailable` vendor code: one that cannot be reached, or that does not answer in time, before the one that has an entity or when none has it. An upstream that answers what the gateway cannot read answers **502** with the `upstream-invalid-response` vendor code. With `--auth-policy`, a forwarded request on a path the gateway does not route has no `route` in the policy input.
 
 A vehicle lock applies to everything the gateway serves from its upstreams, so it holds on all of them: `POST /locks` acquires a lock from each upstream, in the configured order, and answers with one id of the gateway, which keeps no state about locks. If an upstream refuses, including one without locks, or cannot be reached, the locks acquired so far are released and its answer is the answer, with the `upstream-error` vendor code if it is no SOVD error. `POST /locks` fails on a lock that an upstream holds outside the gateway, which `GET /locks` lists as a lock of one part. Entities the gateway serves itself are not locked yet. A `break_lock` that some upstreams grant and another refuses leaves the locks those broke broken, as SOVD has no way to ask first. [Vehicle locks across upstreams](../../docs/vehicle-locks.md) describes how a lock behaves, with examples and how clients recover.
 
@@ -119,8 +119,7 @@ With several upstreams, by repeating `--upstream-url` or separating the URLs by 
 | `--upstream-url`             | Base URL of an upstream API, `http://` or `unix:<socket>[:<base path>]`, repeatable or comma-separated (`SOVD_UPSTREAM_URL`, comma-separated only) |
 | `--upstream-config`          | TOML file that lists the upstreams instead of `--upstream-url`, see [Upstream configuration file](#upstream-configuration-file) (`SOVD_UPSTREAM_CONFIG`) |
 | `--upstream-connect-timeout` | Seconds to wait for a connection to the upstream, default 5 (`SOVD_UPSTREAM_CONNECT_TIMEOUT`) |
-| `--upstream-discovery-timeout` | Seconds an upstream gets to answer `/`, `/components` and `/apps`, and the look for the owner of an entity, default 5 (`SOVD_UPSTREAM_DISCOVERY_TIMEOUT`). Other requests have `--upstream-request-timeout` |
-| `--upstream-request-timeout` | Seconds an upstream gets for the head of its response to a forwarded request, including sending the request body, default 60, 0 for none (`SOVD_UPSTREAM_REQUEST_TIMEOUT`). Without it in time the gateway answers **504** with the `server-unavailable` vendor code. A response body that follows, such as server-sent events, is not cut |
+| `--upstream-discovery-timeout` | Seconds an upstream gets to answer `/`, `/components` and `/apps`, and the look for the owner of an entity, default 5 (`SOVD_UPSTREAM_DISCOVERY_TIMEOUT`) |
 
 #### Upstream configuration file
 
@@ -134,10 +133,9 @@ url = "http://localhost:20002/vehicle/v15"
 url = "unix:///run/other.sock:/sovd"
 connect_timeout = 2
 discovery_timeout = 3
-request_timeout = 0
 ```
 
-`url` is required and takes the same values as `--upstream-url`. The timeouts are optional, in seconds, and replace `--upstream-connect-timeout`, `--upstream-discovery-timeout` and `--upstream-request-timeout` for that upstream, which still apply to the upstreams that leave them out. As for the option, a `request_timeout` of 0 means none. Unknown keys, a missing `url` and a timeout that is no whole number of seconds are errors at startup, as is an upstream given twice.
+`url` is required and takes the same values as `--upstream-url`. The timeouts are optional, in seconds, and replace `--upstream-connect-timeout` and `--upstream-discovery-timeout` for that upstream, which still apply to the upstreams that leave them out. Unknown keys, a missing `url` and a timeout that is no whole number of seconds are errors at startup, as is an upstream given twice.
 
 ### Auth Options
 

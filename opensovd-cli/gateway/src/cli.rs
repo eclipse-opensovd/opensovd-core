@@ -126,9 +126,9 @@ pub struct UpstreamArgs {
 
     /// TOML file that lists the upstreams instead of --upstream-url, in the
     /// order of its [[upstream]] tables, each with a `url` and optionally
-    /// `connect_timeout`, `discovery_timeout` and `request_timeout` in
-    /// seconds, which replace the --upstream-*-timeout options for that
-    /// upstream. The options apply to the upstreams that leave a timeout out.
+    /// `connect_timeout` and `discovery_timeout` in seconds, which replace
+    /// the --upstream-*-timeout options for that upstream. The options apply
+    /// to the upstreams that leave a timeout out.
     #[arg(
         help_heading = UPSTREAM_HEADING,
         long = "upstream-config",
@@ -153,7 +153,7 @@ pub struct UpstreamArgs {
     /// with several upstreams, which of them has an entity. Without an answer
     /// in time, the lists and `/` go on with the others, and the upstream
     /// answers 504 for an entity no upstream before it has, as it may have
-    /// the entity. Other requests have --upstream-request-timeout.
+    /// the entity.
     #[arg(
         help_heading = UPSTREAM_HEADING,
         long = "upstream-discovery-timeout",
@@ -162,20 +162,6 @@ pub struct UpstreamArgs {
         default_value_t = 5
     )]
     pub upstream_discovery_timeout: u64,
-
-    /// Timeout for the head of the upstream's response to a forwarded
-    /// request, including sending the request body, 0 for none. Without the
-    /// head in time, the gateway answers 504. A response body that follows,
-    /// such as server-sent events, is not cut by it. Raise it for synchronous
-    /// operations and uploads that take longer.
-    #[arg(
-        help_heading = UPSTREAM_HEADING,
-        long = "upstream-request-timeout",
-        value_name = "SECONDS",
-        env = "SOVD_UPSTREAM_REQUEST_TIMEOUT",
-        default_value_t = 60
-    )]
-    pub upstream_request_timeout: u64,
 }
 
 /// The upstreams of validated [`UpstreamArgs`].
@@ -194,9 +180,6 @@ pub struct UpstreamSpec {
     /// How long the upstream gets to answer what the gateway asks to find out
     /// what it has.
     pub discovery_timeout: Duration,
-    /// How long the upstream gets for the head of its response to a forwarded
-    /// request, none for no limit.
-    pub request_timeout: Option<Duration>,
 }
 
 /// Where an upstream's API is, by how the gateway connects to it.
@@ -260,7 +243,7 @@ impl UpstreamArgs {
     fn url_upstreams(&self) -> anyhow::Result<Vec<UpstreamSpec>> {
         Ok(upstream_urls(&self.upstream_url)?
             .into_iter()
-            .map(|endpoint| self.spec(endpoint, None, None, None))
+            .map(|endpoint| self.spec(endpoint, None, None))
             .collect())
     }
 
@@ -284,7 +267,6 @@ impl UpstreamArgs {
                     endpoint,
                     upstream.connect_timeout,
                     upstream.discovery_timeout,
-                    upstream.request_timeout,
                 ))
             })
             .collect()
@@ -297,24 +279,14 @@ impl UpstreamArgs {
         endpoint: Endpoint,
         connect: Option<u64>,
         discovery: Option<u64>,
-        request: Option<u64>,
     ) -> UpstreamSpec {
-        let request = request.unwrap_or(self.upstream_request_timeout);
         UpstreamSpec {
             endpoint,
             connect_timeout: Duration::from_secs(connect.unwrap_or(self.upstream_connect_timeout)),
             discovery_timeout: Duration::from_secs(
                 discovery.unwrap_or(self.upstream_discovery_timeout),
             ),
-            request_timeout: (request != 0).then(|| Duration::from_secs(request)),
         }
-    }
-
-    /// The timeout of `--upstream-request-timeout`, none for 0.
-    #[must_use]
-    pub fn request_timeout(&self) -> Option<Duration> {
-        (self.upstream_request_timeout != 0)
-            .then(|| Duration::from_secs(self.upstream_request_timeout))
     }
 }
 
@@ -611,22 +583,6 @@ mod tests {
     }
 
     #[test]
-    fn forwarded_requests_time_out_after_a_minute_unless_disabled() {
-        let parse = |args: &[&str]| try_parse_from(["gateway"].iter().chain(args)).unwrap();
-
-        let timeout = parse(&[]).upstream.request_timeout();
-        assert_eq!(timeout, Some(Duration::from_secs(60)));
-        let timeout = parse(&["--upstream-request-timeout", "5"])
-            .upstream
-            .request_timeout();
-        assert_eq!(timeout, Some(Duration::from_secs(5)));
-        let timeout = parse(&["--upstream-request-timeout", "0"])
-            .upstream
-            .request_timeout();
-        assert_eq!(timeout, None);
-    }
-
-    #[test]
     fn an_upstream_may_be_given_once_only() {
         let config = |urls: &[&str]| {
             UpstreamArgs {
@@ -634,7 +590,6 @@ mod tests {
                 upstream_config: None,
                 upstream_connect_timeout: 5,
                 upstream_discovery_timeout: 5,
-                upstream_request_timeout: 60,
             }
             .config()
         };
@@ -681,7 +636,7 @@ mod tests {
         let config = file_config(
             "order",
             "[[upstream]]\nurl = \"http://b:2/x\"\nconnect_timeout = 1\n\n\
-             [[upstream]]\nurl = \"http://a:1/x\"\nrequest_timeout = 0\ndiscovery_timeout = 7\n",
+             [[upstream]]\nurl = \"http://a:1/x\"\ndiscovery_timeout = 7\n",
         )
         .unwrap();
 
@@ -691,11 +646,9 @@ mod tests {
         assert_eq!(b.endpoint.to_string(), "http://b:2/x");
         assert_eq!(b.connect_timeout, Duration::from_secs(1));
         assert_eq!(b.discovery_timeout, Duration::from_secs(5));
-        assert_eq!(b.request_timeout, Some(Duration::from_secs(60)));
         assert_eq!(a.endpoint.to_string(), "http://a:1/x");
         assert_eq!(a.connect_timeout, Duration::from_secs(5));
         assert_eq!(a.discovery_timeout, Duration::from_secs(7));
-        assert_eq!(a.request_timeout, None);
     }
 
     #[test]

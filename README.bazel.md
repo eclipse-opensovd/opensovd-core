@@ -147,8 +147,7 @@ Federation supplies the `ServerUri` request extension, the server's API as its
 client reaches it, which the proxy uses to point the links of the upstream at the
 server: `Location` and the JSON members that ISO 17978-3 types as `uri-reference`.
 Direct service users insert that extension themselves. The proxy speaks plain HTTP
-over TCP or a Unix domain socket, with a connect timeout and a request timeout
-until the response head (`UpstreamProxy::request_timeout`), bounded JSON
+over TCP or a Unix domain socket, with a connect timeout, bounded JSON
 decoding and rewriting, and streamed non-JSON responses. Pass an `http://` base
 URI without a query; the constructor uses its authority and path only. Configure
 routes and discovery timeouts on `Upstream`, not on the proxy.

@@ -71,8 +71,7 @@ impl Upstream {
     /// answer holds the rest, so an upstream that hangs does not hang the
     /// others. A look without an answer in time is a failure, which answers
     /// for an entity unless an upstream before it owns the entity. Forwarded
-    /// requests are not limited by it: the upstream service limits them,
-    /// such as the request timeout of the gateway's proxy.
+    /// requests have no timeout, as flashing and operations may run long.
     #[must_use]
     pub fn discovery_timeout(mut self, timeout: Duration) -> Self {
         self.discovery_timeout = timeout;
