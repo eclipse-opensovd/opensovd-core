@@ -152,6 +152,19 @@ Tokens are verified with the JSON Web Key Set from `--auth-jwks` and must name t
 
 With gateway auth, whoever issues tokens has to be covered by `--auth-jwks`, `--auth-issuer` and `--auth-audience`, and `/authorize` is checked like any other request. The default security plugin of the CDA issues HS256 tokens without `kid`, which never pass.
 
+## Testing against a real CDA
+
+`tests/opensovd-gateway/cli/test_cda_e2e.py` runs the gateway with a real classic diagnostic adapter as its only upstream and checks, through the gateway only, that the CDA's ECUs are listed, that the links in the replies point at the gateway and answer, that one data list and one data read work, and that no reply names the CDA's host and port. It is skipped unless `OPENSOVD_E2E_CDA_URL` is set.
+
+Start the CDA test container from the classic-diagnostic-adapter repository, which runs the services `ecu-sim` and `cda` (CDA on port 20002):
+
+```bash
+docker compose -f testcontainer/docker-compose.yml up -d ecu-sim cda
+OPENSOVD_E2E_CDA_URL=http://localhost:20002/<base path> mise run test:integration gateway -- -m cda
+```
+
+`OPENSOVD_E2E_CDA_URL` is the full API base URL of the CDA. `OPENSOVD_E2E_CDA_LIMIT` (default 5) bounds the number of components and capabilities visited.
+
 ## Contributing
 
 See [CONTRIBUTING.md](../../CONTRIBUTING.md) for guidelines.

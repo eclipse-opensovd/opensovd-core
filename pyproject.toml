@@ -30,6 +30,7 @@ pythonpath = ["tests", "opensovd-e2e/src"]
 addopts = "--import-mode=importlib"
 markers = [
     "schema: Tests that validate response schema",
+    "cda: Opt-in tests against a running classic diagnostic adapter, need OPENSOVD_E2E_CDA_URL",
 ]
 
 [tool.ruff]
