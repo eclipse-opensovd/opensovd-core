@@ -27,6 +27,7 @@ ECU=flxc1000 # held by the CDA, not by the gateway
 
 gateway_pid=
 started_cda=
+upstream_file=
 
 compose() {
     CDA_PORT=$CDA_PORT docker compose --project-directory "$CDA_DIR/testcontainer" "$@"
@@ -42,6 +43,9 @@ stop_gateway() {
 
 cleanup() {
     stop_gateway
+    if [ -n "$upstream_file" ]; then
+        rm -f "$upstream_file"
+    fi
     if [ -n "$started_cda" ]; then
         compose down
     fi
@@ -128,8 +132,10 @@ if [ "$(curl -s -o /dev/null -w '%{http_code}' "$CDA/health/ready")" != 204 ]; t
 fi
 
 echo
-echo "==> With the CDA: --upstream-url $CDA/vehicle/v15"
-start_gateway --upstream-url "$CDA/vehicle/v15"
+echo "==> With the CDA: --upstream-config with url = $CDA/vehicle/v15"
+upstream_file=$(mktemp)
+printf '[[upstream]]\nurl = "%s/vehicle/v15"\n' "$CDA" >"$upstream_file"
+start_gateway --upstream-config "$upstream_file"
 
 # The token comes from the CDA, which the gateway does not forward `/authorize` to.
 login

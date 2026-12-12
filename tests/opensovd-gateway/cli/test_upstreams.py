@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Contributors to the Eclipse Foundation
 # SPDX-License-Identifier: Apache-2.0
 
-"""Tests for a repeated --upstream-url: each upstream serves its own entities."""
+"""Tests for several [[upstream]] entries in --upstream-config: each upstream serves its own entities."""
 
 import json
 import threading
@@ -70,16 +70,20 @@ def upstreams():
 
 
 @pytest.fixture(scope="module")
-def binary_args(request, upstreams):
+def binary_args(request, upstreams, tmp_path_factory):
     """Run the gateway with the mock topology and two upstreams."""
-    urls = [f"http://127.0.0.1:{server.server_address[1]}/api" for server in upstreams]
+    config = tmp_path_factory.mktemp("upstreams") / "upstreams.toml"
+    config.write_text(
+        "".join(
+            f'[[upstream]]\nurl = "http://127.0.0.1:{server.server_address[1]}/api"\n\n'
+            for server in upstreams
+        )
+    )
     return default_binary_args(
         request.config,
         "--mock",
-        "--upstream-url",
-        urls[0],
-        "--upstream-url",
-        urls[1],
+        "--upstream-config",
+        str(config),
     )
 
 

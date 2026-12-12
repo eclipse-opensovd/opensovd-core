@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Contributors to the Eclipse Foundation
 # SPDX-License-Identifier: Apache-2.0
 
-"""Tests for --upstream-url: what the gateway does not serve goes to a mock CDA."""
+"""Tests for --upstream-config: what the gateway does not serve goes to a mock CDA."""
 
 import json
 import threading
@@ -87,15 +87,16 @@ def mock_cda():
 
 
 @pytest.fixture(scope="module")
-def binary_args(request, mock_cda):
+def binary_args(request, mock_cda, tmp_path_factory):
     """Run the gateway with the mock topology, forwarding to the mock CDA."""
     host, port = mock_cda.server_address[:2]
-    url = f"http://{host}:{port}/vehicle/v15"
+    config = tmp_path_factory.mktemp("upstream") / "upstreams.toml"
+    config.write_text(f'[[upstream]]\nurl = "http://{host}:{port}/vehicle/v15"\n')
     return default_binary_args(
         request.config,
         "--mock",
-        "--upstream-url",
-        url,
+        "--upstream-config",
+        str(config),
     )
 
 

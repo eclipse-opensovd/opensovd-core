@@ -37,11 +37,9 @@ opensovd-gateway --mock
 # Announce via mDNS on the diagnostic port
 opensovd-gateway --url http://0.0.0.0:7690/sovd --mdns-id ABC123456789 --mdns-interface eth1
 
-# Forward what the gateway does not serve to a classic diagnostic adapter (CDA)
-opensovd-gateway --mock --upstream-url http://localhost:20002/vehicle/v15
-
-# The same over a Unix domain socket: unix:<socket>[:<base path>]
-opensovd-gateway --mock --upstream-url unix:///run/cda.sock:/vehicle/v15
+# Forward what the gateway does not serve to the upstreams in upstreams.toml,
+# such as a classic diagnostic adapter (CDA), see "Upstream Options"
+opensovd-gateway --mock --upstream-config upstreams.toml
 ```
 
 Mock data comes from the shared `opensovd-mocks` crate used across examples and tests.
@@ -90,7 +88,7 @@ Announces the gateway as `_sovd._tcp` with the `identification` and `accessurl` 
 
 ### Upstream Options
 
-The upstream is optional: without `--upstream-url`, or with an empty `SOVD_UPSTREAM_URL`, the gateway answers every request itself. With it, requests the gateway does not serve itself go to an upstream SOVD server, such as a [classic diagnostic adapter](https://github.com/eclipse-opensovd/classic-diagnostic-adapter) (CDA), after auth. The path below the gateway's API version, without a trailing slash, and the query, are appended to the URL: `/sovd/v1/components/flxc1000/faults?x=1` goes to `http://localhost:20002/vehicle/v15/components/flxc1000/faults?x=1`. Method, headers (but hop-by-hop ones) and body pass unchanged, and the upstream's response is not returned verbatim: its status and headers are kept, but its references to itself are replaced.
+Upstreams are optional: without `--upstream-config`, the gateway answers every request itself. With it, requests the gateway does not serve itself go to an upstream SOVD server listed in the file, such as a [classic diagnostic adapter](https://github.com/eclipse-opensovd/classic-diagnostic-adapter) (CDA), after auth. The path below the gateway's API version, without a trailing slash, and the query, are appended to the `url` of the upstream: `/sovd/v1/components/flxc1000/faults?x=1` goes to `http://localhost:20002/vehicle/v15/components/flxc1000/faults?x=1`. Method, headers (but hop-by-hop ones) and body pass unchanged, and the upstream's response is not returned verbatim: its status and headers are kept, but its references to itself are replaced.
 Links to the upstream's API refer to the gateway, so clients discover the upstream's resources through the gateway and its auth: `Location`, and in JSON bodies the members that ISO 17978-3 types as `uri-reference`, such as `href`, `base_uri` and the links to the collections of an entity, if they start with a URL or the path of the upstream's API. Nothing else changes: keys, error messages and data values, including the `data` of a data resource, stay as the upstream wrote them, as does a body that is no valid JSON.
 
 `GET /components` and `GET /apps` list the upstream's entities next to the gateway's, whose entity wins when both have an id. If the upstream is unreachable or does not answer the list in time, the gateway lists its own entities.
@@ -112,18 +110,15 @@ A vehicle lock applies to everything the gateway serves from its upstreams, so i
 
 An upstream may also be reached over a Unix domain socket, as `unix:<socket>[:<base path>]`, such as `unix:///run/cda.sock:/vehicle/v15`: the socket is an absolute path, or `@name` for an abstract socket on Linux, and may contain `:` but not `:/`, which starts the base path. The base path, which may be left out, is the path of the upstream's API as in an `http://` URL. Requests, responses, and errors are the same as for an `http://` upstream, and both kinds can be mixed.
 
-With several upstreams, by repeating `--upstream-url` or separating the URLs by commas, all of them serve their entities and list them. An entity id has to be unique across the upstreams. The first one that has an id answers for it, and one before it that refuses the client or fails answers instead, as it may have the entity too, and everything else in the table goes to the first upstream. Entities may come and go at runtime. The gateway passes the client's token on unchanged and stores none, so every upstream has to accept the same token and see the same `sub`, as locks are owned by it. How an upstream validates the token is up to its implementor. The locks of an entity stay with the entity.
+With several `[[upstream]]` tables in the file, all of them serve their entities and list them. An entity id has to be unique across the upstreams. The first one that has an id answers for it, and one before it that refuses the client or fails answers instead, as it may have the entity too, and everything else in the table goes to the first upstream. Entities may come and go at runtime. The gateway passes the client's token on unchanged and stores none, so every upstream has to accept the same token and see the same `sub`, as locks are owned by it. How an upstream validates the token is up to its implementor. The locks of an entity stay with the entity.
 
-| Option                  | Description                                                                 |
-|-------------------------|-----------------------------------------------------------------------------|
-| `--upstream-url`             | Base URL of an upstream API, `http://` or `unix:<socket>[:<base path>]`, repeatable or comma-separated (`SOVD_UPSTREAM_URL`, comma-separated only) |
-| `--upstream-config`          | TOML file that lists the upstreams instead of `--upstream-url`, see [Upstream configuration file](#upstream-configuration-file) (`SOVD_UPSTREAM_CONFIG`) |
-| `--upstream-connect-timeout` | Seconds to wait for a connection to the upstream, default 5 (`SOVD_UPSTREAM_CONNECT_TIMEOUT`) |
-| `--upstream-discovery-timeout` | Seconds an upstream gets to answer `/`, `/components` and `/apps`, and the look for the owner of an entity, default 5 (`SOVD_UPSTREAM_DISCOVERY_TIMEOUT`) |
+| Option              | Description                                                                 |
+|---------------------|-----------------------------------------------------------------------------|
+| `--upstream-config` | TOML file that lists the upstreams, see [Upstream configuration file](#upstream-configuration-file) (`SOVD_UPSTREAM_CONFIG`) |
 
 #### Upstream configuration file
 
-`--upstream-config <file>` reads the upstreams from a TOML file instead of `--upstream-url`, and the two cannot be combined. Each `[[upstream]]` table is one upstream, and their order in the file is the order of the upstreams, which decides between equal entity ids as described above.
+`--upstream-config <file>` is the only way to configure upstreams. Each `[[upstream]]` table is one upstream, and their order in the file is the order of the upstreams, which decides between equal entity ids as described above.
 
 ```toml
 [[upstream]]
@@ -135,7 +130,13 @@ connect_timeout = 2
 discovery_timeout = 3
 ```
 
-`url` is required and takes the same values as `--upstream-url`. The timeouts are optional, in seconds, and replace `--upstream-connect-timeout` and `--upstream-discovery-timeout` for that upstream, which still apply to the upstreams that leave them out. Unknown keys, a missing `url` and a timeout that is no whole number of seconds are errors at startup, as is an upstream given twice.
+| Key                 | Description                                                                 |
+|---------------------|-----------------------------------------------------------------------------|
+| `url`               | Required. Base URL of the upstream's API, `http://` or `unix:<socket>[:<base path>]`, without a query |
+| `connect_timeout`   | Seconds to wait for a connection to the upstream, default 5 |
+| `discovery_timeout` | Seconds the upstream gets to answer `/`, `/components` and `/apps`, and the look for the owner of an entity, default 5 |
+
+Forwarded requests have no timeout. Unknown keys, a missing `url`, a timeout that is no whole number of seconds, a URL that is not `http://` or has a query, and an upstream listed twice are errors at startup that name the file and the entry.
 
 ### Auth Options
 
