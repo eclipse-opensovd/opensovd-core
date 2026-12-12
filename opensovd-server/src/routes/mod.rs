@@ -38,9 +38,11 @@ mod stubs;
 mod updates;
 mod version;
 
+use std::sync::Arc;
+
 use axum::{
     Router,
-    extract::OriginalUri,
+    extract::{ConnectInfo as AxumConnectInfo, OriginalUri},
     http::{Uri, request::Parts},
     routing::get,
 };
@@ -51,6 +53,8 @@ use opensovd_core::Topology;
 pub use opensovd_models::version::{VendorInfo, VersionInfo};
 use serde::Serialize;
 
+use crate::connect_info::ConnectInfo;
+use crate::forwarded::{self, TrustedProxy};
 use crate::schema::JsonSchema;
 
 const API_VERSION: &str = "v1";
@@ -59,21 +63,30 @@ const API_VERSION: &str = "v1";
 pub const SOVD_VERSION: &str = "1.1.0";
 
 /// Scheme and mount path the server advertises, resolved from its configuration
-/// and attached to every request as an extension.
+/// and attached to every request as an extension, with the peers whose
+/// forwarding headers may override the scheme and host.
 #[derive(Clone, Debug)]
 pub(crate) struct BaseUri {
     pub scheme: String,
     /// Normalized mount path: leading `/`, or empty when mounted at the root.
     pub path: String,
+    pub trusted_proxies: Arc<[TrustedProxy]>,
 }
 
 /// The API over `topology`, mounted and advertised at `/sovd` like the
 /// default gateway deployment, for route tests.
 #[cfg(test)]
 pub(crate) fn test_router(topology: Topology) -> Router {
+    test_router_behind(topology, Vec::new())
+}
+
+/// [`test_router`] that trusts the forwarding headers of `trusted_proxies`.
+#[cfg(test)]
+pub(crate) fn test_router_behind(topology: Topology, trusted_proxies: Vec<TrustedProxy>) -> Router {
     let base_uri = BaseUri {
         scheme: "http".to_string(),
         path: "/sovd".to_string(),
+        trusted_proxies: trusted_proxies.into(),
     };
     Router::new()
         .nest("/sovd", router::<()>(None, topology))
@@ -90,13 +103,31 @@ fn advertised(parts: &Parts) -> (&str, &str) {
         .map_or(("http", ""), |b| (b.scheme.as_str(), b.path.as_str()))
 }
 
+/// The API base URI of the request. The one place that builds links and
+/// `Location` headers from the request: the host and scheme come from the
+/// forwarding headers of a trusted proxy, else from `Host` and the
+/// configuration. The mount path always comes from the configuration.
 pub(crate) fn versioned_uri(parts: &Parts) -> String {
-    let (scheme, path) = advertised(parts);
-    let host = parts
-        .headers
-        .get(HOST)
-        .and_then(|h| h.to_str().ok())
-        .unwrap_or("localhost");
+    let (configured, path) = advertised(parts);
+    let trusted = parts.extensions.get::<BaseUri>().is_some_and(|b| {
+        let peer = parts
+            .extensions
+            .get::<AxumConnectInfo<ConnectInfo>>()
+            .map(|AxumConnectInfo(info)| info);
+        forwarded::is_trusted(&b.trusted_proxies, peer)
+    });
+    let forwarded_host = trusted.then(|| forwarded::host(&parts.headers)).flatten();
+    let host = forwarded_host.as_deref().unwrap_or_else(|| {
+        parts
+            .headers
+            .get(HOST)
+            .and_then(|h| h.to_str().ok())
+            .unwrap_or("localhost")
+    });
+    let scheme = trusted
+        .then(|| forwarded::scheme(&parts.headers))
+        .flatten()
+        .unwrap_or(configured);
     format!("{scheme}://{host}{path}/{API_VERSION}")
 }
 
@@ -243,7 +274,8 @@ mod tests {
     use opensovd_mocks::create_mock_topology;
     use tower::ServiceExt;
 
-    use super::test_router;
+    use super::{test_router, test_router_behind};
+    use crate::connect_info::{ConnectInfo, TcpConnectInfo};
 
     #[tokio::test]
     async fn malformed_path_parameters_are_rejected_as_json() {
@@ -324,5 +356,190 @@ mod tests {
                 "{path}"
             );
         }
+    }
+
+    async fn first_href(app: axum::Router, peer: Option<&str>, headers: &[(&str, &str)]) -> String {
+        let mut request = Request::builder().uri("/sovd/v1/components");
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let mut request = request.body(Body::empty()).unwrap();
+        if let Some(peer) = peer {
+            request
+                .extensions_mut()
+                .insert(axum::extract::ConnectInfo(ConnectInfo::Tcp(
+                    TcpConnectInfo {
+                        remote_addr: peer.parse().unwrap(),
+                    },
+                )));
+        }
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), 200);
+
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        json["items"][0]["href"].as_str().unwrap().to_string()
+    }
+
+    async fn behind(proxies: &[&str]) -> axum::Router {
+        let proxies = proxies.iter().map(|p| p.parse().unwrap()).collect();
+        test_router_behind(create_mock_topology().await, proxies)
+    }
+
+    const PROXY: &str = "10.0.0.5:4000";
+
+    #[tokio::test]
+    async fn href_follows_forwarded_host_and_proto_of_a_trusted_peer() {
+        let app = behind(&["10.0.0.0/8"]).await;
+        let headers = [
+            ("host", "internal:7690"),
+            (
+                "forwarded",
+                "for=192.0.2.1;host=api.example.com:8443;proto=https",
+            ),
+        ];
+        let href = first_href(app, Some(PROXY), &headers).await;
+        assert!(
+            href.starts_with("https://api.example.com:8443/sovd/v1/components/"),
+            "{href}"
+        );
+    }
+
+    #[tokio::test]
+    async fn href_follows_x_forwarded_headers_of_a_trusted_peer() {
+        let app = behind(&["10.0.0.5"]).await;
+        let headers = [
+            ("host", "internal:7690"),
+            ("x-forwarded-host", "api.example.com"),
+            ("x-forwarded-proto", "https"),
+        ];
+        let href = first_href(app, Some(PROXY), &headers).await;
+        assert!(
+            href.starts_with("https://api.example.com/sovd/v1/components/"),
+            "{href}"
+        );
+    }
+
+    #[tokio::test]
+    async fn forwarded_wins_and_only_its_last_element_counts() {
+        let app = behind(&["10.0.0.0/8"]).await;
+        let headers = [
+            (
+                "forwarded",
+                "host=client.example;proto=https, host=proxy.example;proto=http",
+            ),
+            ("x-forwarded-host", "client.example"),
+            ("x-forwarded-proto", "https"),
+        ];
+        let href = first_href(app, Some(PROXY), &headers).await;
+        assert!(
+            href.starts_with("http://proxy.example/sovd/v1/components/"),
+            "{href}"
+        );
+    }
+
+    #[tokio::test]
+    async fn invalid_forwarded_values_fall_back() {
+        let app = behind(&["10.0.0.0/8"]).await;
+        let headers = [
+            ("host", "internal:7690"),
+            ("x-forwarded-host", "evil.example/path"),
+            ("x-forwarded-proto", "ftp"),
+        ];
+        let href = first_href(app, Some(PROXY), &headers).await;
+        assert!(
+            href.starts_with("http://internal:7690/sovd/v1/components/"),
+            "{href}"
+        );
+    }
+
+    #[tokio::test]
+    async fn prefix_headers_never_change_the_mount_path() {
+        let app = behind(&["10.0.0.0/8"]).await;
+        let headers = [
+            ("host", "internal:7690"),
+            ("x-forwarded-prefix", "/evil"),
+            ("x-forwarded-path", "/evil"),
+            ("forwarded", "host=api.example.com;path=/evil"),
+        ];
+        let href = first_href(app, Some(PROXY), &headers).await;
+        assert!(
+            href.starts_with("http://api.example.com/sovd/v1/components/"),
+            "{href}"
+        );
+    }
+
+    #[tokio::test]
+    async fn headers_of_an_untrusted_peer_are_ignored() {
+        let app = behind(&["10.0.0.0/8"]).await;
+        let headers = [
+            ("host", "internal:7690"),
+            ("forwarded", "host=api.example.com;proto=https"),
+            ("x-forwarded-host", "api.example.com"),
+            ("x-forwarded-proto", "https"),
+        ];
+        let href = first_href(app, Some("192.0.2.9:4000"), &headers).await;
+        assert!(
+            href.starts_with("http://internal:7690/sovd/v1/components/"),
+            "{href}"
+        );
+    }
+
+    #[tokio::test]
+    async fn headers_without_trusted_proxies_are_ignored() {
+        let app = behind(&[]).await;
+        let headers = [
+            ("host", "internal:7690"),
+            ("forwarded", "host=api.example.com;proto=https"),
+        ];
+        let href = first_href(app, Some(PROXY), &headers).await;
+        assert!(
+            href.starts_with("http://internal:7690/sovd/v1/components/"),
+            "{href}"
+        );
+    }
+
+    #[tokio::test]
+    async fn headers_of_an_unknown_peer_are_ignored() {
+        let app = behind(&["0.0.0.0/0"]).await;
+        let headers = [
+            ("host", "internal:7690"),
+            ("forwarded", "host=api.example.com;proto=https"),
+        ];
+        let href = first_href(app, None, &headers).await;
+        assert!(
+            href.starts_with("http://internal:7690/sovd/v1/components/"),
+            "{href}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn headers_on_a_unix_socket_are_ignored() {
+        use crate::connect_info::UdsConnectInfo;
+
+        let app = behind(&["0.0.0.0/0", "::/0"]).await;
+        let mut request = Request::builder()
+            .uri("/sovd/v1/components")
+            .header("host", "internal:7690")
+            .header("forwarded", "host=api.example.com;proto=https")
+            .body(Body::empty())
+            .unwrap();
+        request
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(ConnectInfo::Uds(
+                UdsConnectInfo {
+                    peer_addr: None,
+                    peer_cred: None,
+                },
+            )));
+        let response = app.oneshot(request).await.unwrap();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let href = json["items"][0]["href"].as_str().unwrap();
+        assert!(
+            href.starts_with("http://internal:7690/sovd/v1/components/"),
+            "{href}"
+        );
     }
 }

@@ -6,6 +6,7 @@
 mod auth;
 mod body;
 mod connect_info;
+mod forwarded;
 mod routes;
 mod schema;
 mod server;
@@ -18,6 +19,7 @@ pub use body::Body;
 #[cfg(unix)]
 pub use connect_info::UdsConnectInfo;
 pub use connect_info::{ConnectInfo, TcpConnectInfo};
+pub use forwarded::{ParseTrustedProxyError, TrustedProxy};
 pub use opensovd_core::{DataProvider, Topology, Updates};
 pub use opensovd_models::version::VendorInfo;
 pub use schema::JsonSchema;

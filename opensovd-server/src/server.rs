@@ -4,6 +4,7 @@
 //! Server builder and listener types.
 
 use std::pin::Pin;
+use std::sync::Arc;
 
 use axum::Router;
 use futures::future::{FutureExt, Shared};
@@ -20,6 +21,7 @@ use tower::util::BoxCloneSyncService;
 
 use crate::auth::Auth;
 use crate::connect_info::ConnectInfo;
+use crate::forwarded::TrustedProxy;
 use crate::routes::VendorInfo;
 
 pub(crate) type Service = BoxCloneSyncService<
@@ -150,6 +152,7 @@ pub struct ServerBuilder<Vendor = VendorInfo, Layer = Identity> {
     topology: Topology,
     layer: Layer,
     services: Vec<(String, Service)>,
+    trusted_proxies: Vec<TrustedProxy>,
     #[cfg(feature = "tls")]
     tls_config: Option<rustls::ServerConfig>,
 }
@@ -163,6 +166,7 @@ pub struct Server<Vendor = VendorInfo, Layer = Identity> {
     topology: Topology,
     layer: Layer,
     services: Vec<(String, Service)>,
+    trusted_proxies: Vec<TrustedProxy>,
     #[cfg(feature = "tls")]
     tls_config: Option<rustls::ServerConfig>,
 }
@@ -204,6 +208,7 @@ impl ServerBuilder<VendorInfo, Identity> {
             topology: Topology::default(),
             layer: Identity::new(),
             services: Vec::new(),
+            trusted_proxies: Vec::new(),
             #[cfg(feature = "tls")]
             tls_config: None,
         }
@@ -252,6 +257,7 @@ impl<Vendor, Layer> ServerBuilder<Vendor, Layer> {
             topology: self.topology,
             layer: self.layer,
             services: self.services,
+            trusted_proxies: self.trusted_proxies,
             #[cfg(feature = "tls")]
             tls_config: self.tls_config,
         }
@@ -276,6 +282,7 @@ impl<Vendor, Layer> ServerBuilder<Vendor, Layer> {
             topology: self.topology,
             layer: Stack::new(layer, self.layer),
             services: self.services,
+            trusted_proxies: self.trusted_proxies,
             #[cfg(feature = "tls")]
             tls_config: self.tls_config,
         }
@@ -312,6 +319,18 @@ impl<Vendor, Layer> ServerBuilder<Vendor, Layer> {
         self
     }
 
+    /// Trust the `Forwarded` and `X-Forwarded-*` headers of requests from
+    /// these peers: the host and scheme of generated URIs then follow the
+    /// first hop of the headers instead of the `Host` header and the
+    /// configured scheme. The mount path is never taken from a header.
+    ///
+    /// Without trusted proxies, which is the default, the headers are
+    /// ignored. Requests on a Unix socket never come from a trusted proxy.
+    pub fn trusted_proxies(mut self, proxies: impl IntoIterator<Item = TrustedProxy>) -> Self {
+        self.trusted_proxies = proxies.into_iter().collect();
+        self
+    }
+
     // wrap the TCP listener with TLS.
     #[cfg(feature = "tls")]
     pub fn tls(mut self, config: rustls::ServerConfig) -> Self {
@@ -334,6 +353,7 @@ impl<Vendor, Layer> ServerBuilder<Vendor, Layer> {
             topology: self.topology,
             layer: self.layer,
             services: self.services,
+            trusted_proxies: self.trusted_proxies,
             #[cfg(feature = "tls")]
             tls_config: self.tls_config,
         })
@@ -381,6 +401,7 @@ where
                     .unwrap_or_else(|| "http".to_string())
             },
             path: base.clone().unwrap_or_default(),
+            trusted_proxies: Arc::from(self.trusted_proxies),
         };
 
         let router = build_router(
