@@ -16,7 +16,8 @@ use crate::ToModel;
 use crate::UpdateDescriptor;
 use crate::UpdateProvider;
 use crate::Updates;
-use crate::entity::{App, Area, Component, EntityKind, EntityRef, Origin};
+use crate::entity::{App, Area, Component, EntityKind, EntityPath, EntityRef, Origin};
+use crate::owner::{Collision, OwnedEntity, OwnerSync};
 use crate::updates::FromRequest;
 
 /// Events emitted when the topology changes.
@@ -527,6 +528,78 @@ impl TopologyWriteGuard<'_> {
     pub fn remove_update_provider(&mut self) {
         self.state.remove_update_provider();
     }
+
+    /// Removes all entities of `owner`.
+    pub fn remove_owner_entities(&mut self, owner: &str) {
+        let entities: Vec<_> = self.state.entities_of_owner(owner).cloned().collect();
+        for entity in entities {
+            match entity.kind() {
+                EntityKind::Component => self.remove_component(entity.id()),
+                EntityKind::App => self.remove_app(entity.id()),
+                EntityKind::Area => self.remove_area(entity.id()),
+                EntityKind::Function | EntityKind::Server => {}
+            }
+        }
+    }
+
+    /// Adds `entities` as owned by `owner`, which has none in the topology
+    /// when this is called: see [`Self::remove_owner_entities`].
+    ///
+    /// An entity whose id is taken is skipped, so what is in the topology
+    /// first wins. The result tells what was skipped.
+    pub fn add_owner_entities(&mut self, owner: &str, entities: Vec<OwnedEntity>) -> OwnerSync {
+        let mut sync = OwnerSync::default();
+        for entity in entities {
+            let entity_ref = entity.entity_ref();
+            if let Ok(origin) = self.state.origin_of(&entity_ref) {
+                sync.collisions.push(Collision {
+                    entity: entity_ref,
+                    holder: origin.owner().map(str::to_owned),
+                });
+                continue;
+            }
+            let path: std::result::Result<EntityPath, _> = match entity.kind() {
+                EntityKind::App => EntityPath::app(entity.id()).map(Into::into),
+                EntityKind::Area => EntityPath::area(entity.id()).map(Into::into),
+                _ => EntityPath::component(entity.id()).map(Into::into),
+            };
+            let Ok(path) = path else {
+                sync.rejected.push(entity_ref);
+                continue;
+            };
+            let origin = Origin::remote(owner, path);
+            let tags = entity.tags().to_vec();
+            let (id, name) = (entity.id(), entity.name());
+            match entity.kind() {
+                EntityKind::App => {
+                    let mut app = App::new(id, name).with_origin(origin).with_tags(tags);
+                    if let Some(parent) = entity.parent_id() {
+                        app = app.with_component_id(parent);
+                    }
+                    self.add_app(app);
+                }
+                EntityKind::Area => {
+                    self.add_area(Area::new(id, name).with_origin(origin).with_tags(tags));
+                }
+                _ => {
+                    let mut component =
+                        Component::new(id, name).with_origin(origin).with_tags(tags);
+                    if let Some(parent) = entity.parent_id() {
+                        component = component.with_parent_id(parent);
+                    }
+                    self.add_component(component);
+                }
+            }
+            sync.added = sync.added.saturating_add(1);
+        }
+        sync
+    }
+
+    /// Replaces all entities of `owner` with `entities` in this one write.
+    pub fn replace_owner_entities(&mut self, owner: &str, entities: Vec<OwnedEntity>) -> OwnerSync {
+        self.remove_owner_entities(owner);
+        self.add_owner_entities(owner, entities)
+    }
 }
 
 impl Drop for TopologyWriteGuard<'_> {
@@ -981,10 +1054,7 @@ mod tests {
     }
 
     fn remote(owner: &str, id: &str) -> Origin {
-        Origin::remote(
-            owner,
-            crate::entity::EntityPath::component(id).unwrap().into(),
-        )
+        Origin::remote(owner, EntityPath::component(id).unwrap().into())
     }
 
     #[tokio::test]
@@ -996,11 +1066,11 @@ mod tests {
             t.add_component(Component::new("ecu", "ECU").with_origin(remote("up1", "ecu")));
             t.add_app(App::new("diag", "Diag").with_origin(Origin::remote(
                 "up2",
-                crate::entity::EntityPath::app("diag").unwrap().into(),
+                EntityPath::app("diag").unwrap().into(),
             )));
             t.add_area(Area::new("zone", "Zone").with_origin(Origin::remote(
                 "up1",
-                crate::entity::EntityPath::area("zone").unwrap().into(),
+                EntityPath::area("zone").unwrap().into(),
             )));
         }
 
@@ -1086,10 +1156,10 @@ mod tests {
 
         {
             let mut t = topology.write().await;
-            t.add_app(App::new("x", "X").with_origin(Origin::remote(
-                "up1",
-                crate::entity::EntityPath::app("x").unwrap().into(),
-            )));
+            t.add_app(
+                App::new("x", "X")
+                    .with_origin(Origin::remote("up1", EntityPath::app("x").unwrap().into())),
+            );
         }
         topology.write().await.remove_app("x");
         assert_eq!(topology.read().await.entities_of_owner("up1").count(), 0);
@@ -1124,5 +1194,125 @@ mod tests {
 
         topology.write().await.remove_component("seat");
         assert_eq!(topology.read().await.subcomponents_of("cabin").count(), 1);
+    }
+
+    fn ids<'a>(topo: &'a TopologyState, owner: &str) -> Vec<&'a str> {
+        topo.entities_of_owner(owner).map(EntityRef::id).collect()
+    }
+
+    #[tokio::test]
+    async fn owner_entities_are_recorded_with_their_owner() {
+        let topology = Topology::new();
+        let sync = topology.write().await.add_owner_entities(
+            "up1",
+            vec![
+                OwnedEntity::component("ecu", "ECU").with_tags(vec!["t".to_owned()]),
+                OwnedEntity::component("sub", "Sub").with_parent_id("ecu"),
+                OwnedEntity::app("app", "App").with_parent_id("ecu"),
+                OwnedEntity::area("zone", "Zone"),
+            ],
+        );
+
+        assert_eq!(sync.added, 4);
+        assert!(sync.collisions.is_empty() && sync.rejected.is_empty());
+        let topo = topology.read().await;
+        assert_eq!(
+            topo.owner_of(&EntityRef::component("ecu")).unwrap(),
+            Some("up1")
+        );
+        assert_eq!(topo.owner_of(&EntityRef::app("app")).unwrap(), Some("up1"));
+        assert_eq!(
+            topo.owner_of(&EntityRef::area("zone")).unwrap(),
+            Some("up1")
+        );
+        assert_eq!(topo.get_component("ecu").unwrap().tags(), ["t"]);
+        assert_eq!(topo.subcomponents_of("ecu").count(), 1);
+        assert_eq!(topo.get_app("app").unwrap().component_id(), Some("ecu"));
+        assert_eq!(ids(&topo, "up1").len(), 4);
+    }
+
+    #[tokio::test]
+    async fn replacing_the_entities_of_an_owner_leaves_the_others() {
+        let topology = Topology::new();
+        {
+            let mut t = topology.write().await;
+            t.add_component(Component::new("local", "Local"));
+            t.replace_owner_entities(
+                "up1",
+                vec![
+                    OwnedEntity::component("a", "A"),
+                    OwnedEntity::component("b", "B"),
+                ],
+            );
+            t.replace_owner_entities("up2", vec![OwnedEntity::component("c", "C")]);
+        }
+
+        let sync = topology
+            .write()
+            .await
+            .replace_owner_entities("up1", vec![OwnedEntity::component("b", "B2")]);
+
+        assert_eq!(sync.added, 1);
+        let topo = topology.read().await;
+        assert!(topo.get_component("a").is_err());
+        assert_eq!(topo.get_component("b").unwrap().name(), "B2");
+        assert_eq!(ids(&topo, "up1"), ["b"]);
+        assert_eq!(ids(&topo, "up2"), ["c"]);
+        assert_eq!(topo.owner_of(&EntityRef::component("local")).unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn a_replacement_is_one_write() {
+        let topology = Topology::new();
+        topology
+            .write()
+            .await
+            .replace_owner_entities("up1", vec![OwnedEntity::component("a", "A")]);
+        let mut events = topology.subscribe();
+
+        let mut write = topology.write().await;
+        write.replace_owner_entities("up1", vec![OwnedEntity::component("b", "B")]);
+        assert!(events.try_recv().is_err());
+        drop(write);
+
+        assert!(matches!(events.try_recv(), Ok(TopologyEvent::Removed(_))));
+        assert!(matches!(events.try_recv(), Ok(TopologyEvent::Added(_))));
+    }
+
+    #[tokio::test]
+    async fn a_taken_id_is_skipped_and_names_the_holder() {
+        let topology = Topology::new();
+        let mut t = topology.write().await;
+        t.add_component(Component::new("mine", "Mine"));
+        t.replace_owner_entities("up1", vec![OwnedEntity::component("shared", "First")]);
+
+        let sync = t.replace_owner_entities(
+            "up2",
+            vec![
+                OwnedEntity::component("mine", "Theirs"),
+                OwnedEntity::component("shared", "Second"),
+                OwnedEntity::app("shared", "An app"),
+                OwnedEntity::component("..", "Bad"),
+            ],
+        );
+
+        assert_eq!(sync.added, 1);
+        assert_eq!(
+            sync.collisions,
+            [
+                Collision {
+                    entity: EntityRef::component("mine"),
+                    holder: None
+                },
+                Collision {
+                    entity: EntityRef::component("shared"),
+                    holder: Some("up1".to_owned())
+                },
+            ]
+        );
+        assert_eq!(sync.rejected, [EntityRef::component("..")]);
+        assert_eq!(t.get_component("mine").unwrap().name(), "Mine");
+        assert_eq!(t.get_component("shared").unwrap().name(), "First");
+        assert_eq!(ids(&t, "up2"), ["shared"]);
     }
 }

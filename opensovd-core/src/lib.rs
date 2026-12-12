@@ -8,6 +8,7 @@ mod data;
 mod entity;
 mod faults;
 mod log;
+mod owner;
 mod topology;
 mod updates;
 
@@ -28,6 +29,7 @@ pub use log::{
     LogConfiguration, LogContext, LogEntry, LogError, LogFilter, LogProvider, LogResult,
     LogSeverity, LogStream,
 };
+pub use owner::{Collision, EntityOwner, OwnedEntity, OwnerError, OwnerSync};
 pub use topology::{Topology, TopologyError, TopologyEvent, TopologyReadGuard, TopologyWriteGuard};
 pub use updates::{
     FromRequest, Phase, Status, ToModel, UpdateDescriptor, UpdateError, UpdateFeedback,
