@@ -19,8 +19,8 @@ use super::{AxumRequest, AxumResponse, Federation, Request, Response};
 pub struct FederationLayer(pub(super) Arc<Federation>);
 
 impl FederationLayer {
-    /// The federation of the layer, to add and remove upstreams found at
-    /// runtime while the server runs.
+    /// The federation of the layer, to sync the entities of its upstreams
+    /// into the topology, once started and then while the server runs.
     #[must_use]
     pub fn federation(&self) -> &Arc<Federation> {
         &self.0

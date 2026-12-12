@@ -12,7 +12,6 @@ workspace_rust_library(
     crate_deps = [
         "anyhow",
         "axum",
-        "axum-extra",
         "aws-lc-rs",
         "base64",
         "bytes",
@@ -68,7 +67,6 @@ workspace_rust_library(
     crate_deps = [
         "anyhow",
         "axum",
-        "axum-extra",
         "base64",
         "brotli-decompressor",
         "bytes",

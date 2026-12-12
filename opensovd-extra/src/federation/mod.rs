@@ -31,9 +31,10 @@
 //! itself with the [`ServerUri`].
 //!
 //! The entities of the upstream are part of the server's discovery: `/`
-//! advertises `/components` and `/apps`, and these lists hold the upstream's
-//! entities next to the server's own. Without a working upstream they hold the
-//! server's own only.
+//! advertises `/components`, `/apps` and `/areas` as the topology holds
+//! entities of them, and these lists, answered from the topology, hold the
+//! upstream's entities next to the server's own. Without an answer from the
+//! upstream they hold the entities it had at the last refresh.
 //!
 //! So are the other resources of the upstream that clients reach through the
 //! server: `/` adds the links of the upstream's own `/` for the routes that
@@ -60,13 +61,13 @@ use tower::util::BoxCloneSyncService;
 
 mod layer;
 mod locks;
-mod merge;
+mod root;
 mod sync;
 mod upstream;
 
 use layer::Routes;
 pub use layer::{FederationLayer, FederationService};
-use merge::server_uri;
+use root::server_uri;
 pub use upstream::Upstream;
 
 /// The log target of forwarding.

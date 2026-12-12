@@ -26,7 +26,7 @@ use tower::{Service as TowerService, ServiceExt};
 
 use super::{
     ApiRequest, COLLECTIONS, CUSTOM_PREFIX, DISCOVERY_TIMEOUT, ForwardRoute, RESOURCES, Request,
-    Response, ServerUri, Service, TARGET, api_uri, empty_body, read_body,
+    Response, Rule, ServerUri, Service, TARGET, api_uri, empty_body, read_body,
 };
 
 /// A server that takes requests the server does not serve itself, by default
@@ -196,6 +196,8 @@ impl Upstream {
     pub(super) fn forwards_capability(&self, name: &str) -> bool {
         let rule = RESOURCES.iter().find(|(resource, _)| *resource == name);
         match rule {
+            // the topology decides whether the server advertises them
+            Some((_, Rule::Entities)) => false,
             Some((_, rule)) => rule.route().is_some_and(|route| self.includes(route)),
             None if COLLECTIONS.contains(&name) => self.includes(ForwardRoute::Collections),
             None => {

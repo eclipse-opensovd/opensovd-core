@@ -430,11 +430,7 @@ async fn lists_hold_the_upstreams_entities_next_to_the_own() {
     let list: Entities = serde_json::from_slice(&reply.body).unwrap();
     let names: Vec<_> = list.items.iter().map(|item| item.name.as_str()).collect();
     assert_eq!(names, ["Engine Control Unit", "Vehicle Gateway", "FLXC"]);
-    let seen = server.upstream.seen();
-    assert_eq!(seen.len(), 1);
-    let seen = seen.first().unwrap();
-    assert_eq!(seen.uri, "/components");
-    assert_eq!(seen.authorization.as_deref(), Some("Bearer t"));
+    assert!(server.upstream.seen().is_empty());
 }
 
 #[rstest]
@@ -462,6 +458,7 @@ async fn lists_come_from_the_topology_without_asking_the_upstream() {
     assert_eq!(reply.status, 200);
     let ids: Vec<_> = entities(&reply).into_iter().map(|(id, _)| id).collect();
     assert_eq!(ids, ["ecu", "gateway", "flxc1000"]);
+    assert!(server.upstream.seen().is_empty());
 }
 
 #[rstest]
@@ -493,7 +490,8 @@ async fn an_empty_server_advertises_the_entities_of_the_upstream(
     let root: EntityCapabilities = serde_json::from_slice(&reply.body).unwrap();
     assert_eq!(root.components.is_some(), advertised);
     assert_eq!(root.apps.is_some(), advertised);
-    assert_eq!(root.areas.is_some(), advertised);
+    // the upstream lists no area
+    assert!(root.areas.is_none());
 }
 
 /// What the topology holds is the server's, what it does not goes upstream.
@@ -638,7 +636,7 @@ async fn the_root_keeps_the_upstreams_description_of_itself_out() {
 }
 
 #[rstest]
-#[case(ForwardRoute::Entities, &["apps", "areas", "components"])]
+#[case(ForwardRoute::Entities, &["apps", "components"])]
 #[case(ForwardRoute::Functions, &["functions"])]
 #[case(ForwardRoute::Collections, &COLLECTIONS)]
 #[case(ForwardRoute::Locks, &["locks"])]

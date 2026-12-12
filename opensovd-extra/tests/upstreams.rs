@@ -342,6 +342,8 @@ async fn lists_hold_the_entities_of_all_upstreams_once() {
     let ids: Vec<_> = items.iter().map(|item| item.id.as_str()).collect();
     assert_eq!(ids, ["ecu", "gateway", "flxc1000", "both", "hovr4000"]);
     assert_eq!(items.get(3).unwrap().name, "a");
+    assert_eq!(a.seen(), Vec::<String>::new());
+    assert_eq!(b.seen(), Vec::<String>::new());
 }
 
 #[rstest]
@@ -456,8 +458,8 @@ async fn a_404_below_the_entity_is_the_answer_of_its_owner() {
     assert_eq!((a.refreshes(), b.refreshes()), (1, 1));
 }
 
-/// The upstreams answer a list for the server, so the client's conditions,
-/// which apply to the server's answer, do not reach them.
+/// The server answers a list from its topology and asks no upstream, so the
+/// client's conditions apply to the server's answer.
 #[rstest]
 #[timeout(std::time::Duration::from_secs(10))]
 #[tokio::test]
@@ -482,8 +484,8 @@ async fn a_conditional_list_request_lists_the_upstreams_entities() {
     assert!(ids.contains(&"flxc1000".to_owned()), "{ids:?}");
 }
 
-/// The list request of a client may have a body, which the upstreams'
-/// discovery requests do not, so they get none of its framing either.
+/// A list request with a body is the server's to answer, and no upstream sees
+/// it.
 #[rstest]
 #[timeout(std::time::Duration::from_secs(10))]
 #[tokio::test]
@@ -497,6 +499,7 @@ async fn a_list_request_with_a_body_lists_the_upstreams_entities() {
     let ids: Vec<_> = entities(json).into_iter().map(|e| e.id).collect();
     assert!(ids.contains(&"flxc1000".to_owned()), "{ids:?}");
     assert!(ids.contains(&"hovr4000".to_owned()), "{ids:?}");
+    assert_eq!(a.seen(), Vec::<String>::new());
 }
 
 /// A dot segment could reach another resource of an upstream that removes
