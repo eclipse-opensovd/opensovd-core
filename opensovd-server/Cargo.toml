@@ -36,7 +36,9 @@ serde_json = { workspace = true, features = ["std"] }
 serde_path_to_error = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["net", "rt", "signal", "time"] }
+ipnet = { workspace = true }
 percent-encoding = { workspace = true }
+rfc7239 = { workspace = true }
 tower = { workspace = true, features = ["util"] }
 tracing = { workspace = true }
 rustls = { workspace = true, optional = true }

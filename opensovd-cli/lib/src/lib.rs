@@ -19,7 +19,7 @@ pub use server::MdnsArgs;
 #[cfg(feature = "tls")]
 pub use server::TlsArgs;
 #[cfg(feature = "server")]
-pub use server::{AuthArgs, CorsArgs, ListenArgs, ServerArgs, notify_ready};
+pub use server::{AuthArgs, CorsArgs, ListenArgs, ProxyArgs, ServerArgs, notify_ready};
 
 struct CompactFormat;
 

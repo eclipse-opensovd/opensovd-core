@@ -8,6 +8,7 @@ mod cors;
 mod listen;
 #[cfg(feature = "mdns")]
 mod mdns;
+mod proxy;
 #[cfg(feature = "tls")]
 mod tls;
 
@@ -16,7 +17,7 @@ use clap::{ArgMatches, Args, Command, FromArgMatches};
 use http::Uri;
 #[cfg(feature = "mdns")]
 use opensovd_extra::Announcement;
-use opensovd_server::{Auth, Listener};
+use opensovd_server::{Auth, Listener, TrustedProxy};
 use tower_http::cors::CorsLayer;
 use tower_http::services::ServeDir;
 
@@ -25,6 +26,7 @@ pub use self::cors::CorsArgs;
 pub use self::listen::ListenArgs;
 #[cfg(feature = "mdns")]
 pub use self::mdns::MdnsArgs;
+pub use self::proxy::ProxyArgs;
 #[cfg(feature = "tls")]
 pub use self::tls::TlsArgs;
 use crate::TARGET;
@@ -52,6 +54,9 @@ struct Options {
 
     #[command(flatten)]
     auth: AuthArgs,
+
+    #[command(flatten)]
+    proxy: ProxyArgs,
 
     #[cfg(feature = "tls")]
     #[command(flatten)]
@@ -152,6 +157,12 @@ impl ServerArgs {
         self.0.mdns.announcement(listener, self.url(), tls)
     }
 
+    /// See [`ProxyArgs::trusted_proxies`].
+    #[must_use]
+    pub fn trusted_proxies(&self) -> &[TrustedProxy] {
+        self.0.proxy.trusted_proxies()
+    }
+
     /// See [`CorsArgs::layer`].
     #[must_use]
     pub fn cors(&self) -> Option<CorsLayer> {
@@ -226,6 +237,7 @@ mod tests {
         assert_no_about::<ListenArgs>();
         assert_no_about::<CorsArgs>();
         assert_no_about::<AuthArgs>();
+        assert_no_about::<ProxyArgs>();
         #[cfg(feature = "tls")]
         assert_no_about::<TlsArgs>();
         #[cfg(feature = "mdns")]
@@ -253,6 +265,35 @@ mod tests {
             parse::<Cli>(&["--cors-origin", "*", "--cors-credentials"]).err(),
             Some(ErrorKind::ValueValidation)
         );
+    }
+
+    #[test]
+    fn trusted_proxy_is_empty_by_default() {
+        let cli = parse::<Cli>(&[]).unwrap();
+        assert_eq!(cli.server.trusted_proxies(), []);
+    }
+
+    #[test]
+    fn trusted_proxy_is_repeatable_and_comma_separated() {
+        let cli = parse::<Cli>(&[
+            "--trusted-proxy",
+            "10.0.0.0/8,::1",
+            "--trusted-proxy",
+            "192.168.1.1",
+        ])
+        .unwrap();
+        assert_eq!(cli.server.trusted_proxies().len(), 3);
+    }
+
+    #[test]
+    fn rejects_invalid_trusted_proxy() {
+        for value in ["proxy.example", "10.0.0.0/33", "10.0.0.0/", ""] {
+            assert_eq!(
+                parse::<Cli>(&["--trusted-proxy", value]).err(),
+                Some(ErrorKind::ValueValidation),
+                "{value:?}"
+            );
+        }
     }
 
     #[cfg(all(unix, feature = "mdns"))]

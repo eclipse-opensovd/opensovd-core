@@ -31,6 +31,9 @@ opensovd-gateway --unix-socket /tmp/opensovd.sock
 # Listen on an abstract Unix socket (Linux)
 opensovd-gateway --unix-socket @opensovd
 
+# Trust the forwarding headers of a reverse proxy in front of the gateway
+opensovd-gateway --url http://0.0.0.0:8080/sovd --trusted-proxy 10.0.0.0/8
+
 # Enable mock topology for testing
 opensovd-gateway --mock
 
@@ -60,6 +63,14 @@ Every option can also be set through an environment variable named after it, suc
 | `--cors-header`      | Allowed headers (`*` for any)      |
 | `--cors-credentials` | Allow credentials                  |
 | `--cors-max-age`     | Preflight cache duration (seconds) |
+
+### Reverse Proxy Options
+
+Behind a reverse proxy, such as an ingress or a TLS terminator, the links and `Location` headers should name the client-facing host and scheme. With `--trusted-proxy`, requests from those peers set them from the last `Forwarded` element (`host=`, `proto=`), else from the last `X-Forwarded-Host` and `X-Forwarded-Proto` value, else from `Host` and the scheme of `--url`. Trusted proxies must append their values to incoming forwarding headers, not prepend them. A scheme other than `http` or `https` and a host that is not a plain `host[:port]` are ignored. The mount path always comes from `--url`; no prefix header is read. Without the option, which is the default, the headers are ignored. Requests on a Unix socket never count as coming from a trusted proxy.
+
+| Option            | Description                                                              |
+|-------------------|--------------------------------------------------------------------------|
+| `--trusted-proxy` | Peer IP address or CIDR, e.g. `10.0.0.0/8`, repeatable                   |
 
 ### TLS Options
 

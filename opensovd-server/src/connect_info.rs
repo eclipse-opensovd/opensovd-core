@@ -3,7 +3,7 @@
 
 //! Connection information types.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use axum::extract::connect_info::Connected;
 use axum::serve::IncomingStream;
@@ -30,6 +30,18 @@ pub enum ConnectInfo {
     Tcp(TcpConnectInfo),
     #[cfg(unix)]
     Uds(UdsConnectInfo),
+}
+
+impl ConnectInfo {
+    /// The IP address of the peer, `None` for a Unix socket peer.
+    #[must_use]
+    pub fn ip(&self) -> Option<IpAddr> {
+        match self {
+            ConnectInfo::Tcp(tcp) => Some(tcp.remote_addr.ip()),
+            #[cfg(unix)]
+            ConnectInfo::Uds(_) => None,
+        }
+    }
 }
 
 impl Connected<IncomingStream<'_, TcpListener>> for ConnectInfo {

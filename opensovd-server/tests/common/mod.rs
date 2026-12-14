@@ -61,6 +61,7 @@ impl Drop for TestServer {
 pub struct TestServerBuilder {
     base: Option<String>,
     topology: Option<Topology>,
+    trusted_proxies: Vec<String>,
 }
 
 impl TestServerBuilder {
@@ -71,6 +72,11 @@ impl TestServerBuilder {
 
     pub fn topology(mut self, topology: Topology) -> Self {
         self.topology = Some(topology);
+        self
+    }
+
+    pub fn trusted_proxies(mut self, proxies: &[&str]) -> Self {
+        self.trusted_proxies = proxies.iter().map(ToString::to_string).collect();
         self
     }
 
@@ -88,6 +94,8 @@ impl TestServerBuilder {
             .shutdown(async {
                 shutdown_rx.await.ok();
             });
+
+        builder = builder.trusted_proxies(self.trusted_proxies.iter().map(|p| p.parse().unwrap()));
 
         if let Some(topology) = self.topology {
             builder = builder.topology(topology);

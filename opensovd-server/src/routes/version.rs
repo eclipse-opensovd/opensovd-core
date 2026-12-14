@@ -82,6 +82,7 @@ mod tests {
             .layer(axum::Extension(crate::routes::BaseUri {
                 scheme: "https".to_string(),
                 path: "/api/sovd".to_string(),
+                trusted_proxies: std::sync::Arc::default(),
             }));
 
         let request = Request::builder()

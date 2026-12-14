@@ -391,3 +391,73 @@ async fn test_service() {
 
     let _ = shutdown_tx.send(());
 }
+
+#[expect(clippy::unwrap_used)]
+async fn first_href(server: &common::TestServer, headers: &[(&str, &str)]) -> String {
+    let mut request = Request::builder().uri(server.url("/sovd/v1/components"));
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let response = common::client()
+        .request(
+            request
+                .body(http_body_util::Empty::<bytes::Bytes>::new())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(response.status().is_success());
+
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    json["items"][0]["href"].as_str().unwrap().to_string()
+}
+
+const FORWARDING: &[(&str, &str)] = &[
+    ("forwarded", "host=api.example.com;proto=https"),
+    ("x-forwarded-prefix", "/evil"),
+];
+
+#[tokio::test]
+async fn test_forwarded_headers_of_trusted_peer_set_host_and_scheme() {
+    let server = common::TestServer::builder()
+        .trusted_proxies(&["127.0.0.0/8"])
+        .topology(opensovd_mocks::create_mock_topology().await)
+        .build()
+        .await;
+
+    let href = first_href(&server, FORWARDING).await;
+    assert!(
+        href.starts_with("https://api.example.com/sovd/v1/components/"),
+        "unexpected href {href}"
+    );
+}
+
+#[tokio::test]
+async fn test_forwarded_headers_of_untrusted_peer_are_ignored() {
+    let server = common::TestServer::builder()
+        .trusted_proxies(&["10.0.0.0/8"])
+        .topology(opensovd_mocks::create_mock_topology().await)
+        .build()
+        .await;
+
+    let href = first_href(&server, FORWARDING).await;
+    assert!(
+        href.starts_with(&format!("http://{}/sovd/v1/components/", server.addr)),
+        "unexpected href {href}"
+    );
+}
+
+#[tokio::test]
+async fn test_forwarded_headers_are_ignored_by_default() {
+    let server = common::TestServer::builder()
+        .topology(opensovd_mocks::create_mock_topology().await)
+        .build()
+        .await;
+
+    let href = first_href(&server, FORWARDING).await;
+    assert!(
+        href.starts_with(&format!("http://{}/sovd/v1/components/", server.addr)),
+        "unexpected href {href}"
+    );
+}
