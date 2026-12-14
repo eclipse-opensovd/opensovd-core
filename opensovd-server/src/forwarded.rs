@@ -165,7 +165,10 @@ fn valid_host(host: &str) -> bool {
     }
 }
 
+/// A DNS name of letters, digits and hyphens. A trailing root dot, as in
+/// `api.example.com.`, is allowed and kept in the link.
 fn valid_name(name: &str) -> bool {
+    let name = name.strip_suffix('.').unwrap_or(name);
     name.len() <= 253
         && name.split('.').all(|label| {
             label
@@ -349,6 +352,8 @@ mod tests {
             "evil.example:65536",
             "evil.example:80:80",
             "evil..example",
+            "evil.example..",
+            ".",
             ".example",
             "_service.example",
             "-host.example",
@@ -379,6 +384,8 @@ mod tests {
             "localhost",
             "127.0.0.1:8080",
             "service-1.default.svc:80",
+            "api.example.com.",
+            "api.example.com.:8443",
             "[::1]",
             "[::1]:8443",
         ] {
