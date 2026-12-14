@@ -18,7 +18,7 @@ path = "src/main.rs"
 
 [features]
 default = ["jsonschema", "json-preserve-order", "mock", "tls", "mdns"]
-jsonschema = ["opensovd-server/jsonschema", "dep:schemars"]
+jsonschema = ["opensovd-server/jsonschema"]
 json-preserve-order = ["opensovd-server/json-preserve-order"]
 mock = ["dep:opensovd-mocks"]
 tls = ["libcli/tls", "opensovd-server/tls"]
@@ -31,7 +31,10 @@ opensovd-server = { workspace = true }
 opensovd-core = { workspace = true }
 opensovd-extra = { workspace = true, features = ["trace"] }
 opensovd-mocks = { workspace = true, optional = true }
-schemars = { workspace = true, optional = true }
+# Not optional: whether opensovd-server needs a schemars schema for the
+# vendor info depends on its own jsonschema feature, which another crate
+# in the build may enable while this one is off.
+schemars = { workspace = true, features = ["derive"] }
 serde = { workspace = true, features = ["derive"] }
 tokio = { workspace = true, features = ["macros", "rt", "signal", "time", "sync"] }
 tower = { workspace = true, features = ["util"] }

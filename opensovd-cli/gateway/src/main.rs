@@ -16,8 +16,7 @@ use opensovd_server::Server;
 use serde::Serialize;
 use tokio::sync::oneshot;
 
-#[derive(Debug, Clone, Serialize)]
-#[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 struct OpenSovdInfo {
     version: &'static str,
     sha1: &'static str,
