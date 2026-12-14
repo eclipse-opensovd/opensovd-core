@@ -11,6 +11,7 @@ use std::str::FromStr;
 
 use http::HeaderMap;
 use http::uri::Authority;
+use ipnet::{IpNet, Ipv4Net};
 use thiserror::Error;
 
 const FORWARDED: &str = "forwarded";
@@ -20,10 +21,7 @@ const X_FORWARDED_PROTO: &str = "x-forwarded-proto";
 /// A peer address or a network of peer addresses whose forwarding headers
 /// are trusted: `10.0.0.1`, `10.0.0.0/8` or `fd00::/8`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TrustedProxy {
-    addr: IpAddr,
-    prefix: u8,
-}
+pub struct TrustedProxy(IpNet);
 
 #[derive(Debug, Error)]
 #[error("invalid trusted proxy `{0}`: expected an IP address or CIDR such as 10.0.0.0/8")]
@@ -34,54 +32,31 @@ impl FromStr for TrustedProxy {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let err = || ParseTrustedProxyError(s.to_string());
-        let (addr, prefix) = match s.split_once('/') {
-            Some((addr, prefix)) => (addr, Some(prefix)),
-            None => (s, None),
+        let net = match s.parse::<IpNet>() {
+            Ok(net) => net,
+            Err(_) => IpNet::from(s.parse::<IpAddr>().map_err(|_| err())?),
         };
-        let addr: IpAddr = addr.parse().map_err(|_| err())?;
-        let max = u8::try_from(bits_in(addr)).map_err(|_| err())?;
-        let prefix = match prefix {
-            Some(p) if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => {
-                p.parse().map_err(|_| err())?
-            }
-            Some(_) => return Err(err()),
-            None => max,
-        };
-        if prefix > max {
-            return Err(err());
+        // An IPv4-mapped network is stored as the IPv4 network it maps, so
+        // that it matches IPv4 peers.
+        if let IpNet::V6(v6) = net
+            && let Some(v4) = v6.addr().to_ipv4_mapped()
+            && let Some(prefix) = v6.prefix_len().checked_sub(96)
+        {
+            return Ok(Self(IpNet::V4(
+                Ipv4Net::new(v4, prefix).map_err(|_| err())?,
+            )));
         }
-        let (addr, prefix) = match addr {
-            IpAddr::V6(addr) if prefix >= 96 => {
-                if let Some(addr) = addr.to_ipv4_mapped() {
-                    (IpAddr::V4(addr), prefix.saturating_sub(96))
-                } else {
-                    (IpAddr::V6(addr), prefix)
-                }
-            }
-            _ => (addr, prefix),
-        };
-        Ok(Self { addr, prefix })
+        Ok(Self(net))
     }
-}
-
-fn bits_in(addr: IpAddr) -> u32 {
-    if addr.is_ipv4() { 32 } else { 128 }
 }
 
 impl TrustedProxy {
     fn contains(&self, ip: IpAddr) -> bool {
-        let (net, ip) = match (self.addr, ip) {
-            (IpAddr::V4(net), ip) => {
-                let IpAddr::V4(ip) = ip.to_canonical() else {
-                    return false;
-                };
-                (u128::from(u32::from(net)), u128::from(u32::from(ip)))
-            }
-            (IpAddr::V6(net), IpAddr::V6(ip)) => (u128::from(net), u128::from(ip)),
-            _ => return false,
-        };
-        let shift = bits_in(self.addr).saturating_sub(u32::from(self.prefix));
-        net.checked_shr(shift).unwrap_or(0) == ip.checked_shr(shift).unwrap_or(0)
+        match self.0 {
+            // An IPv4 peer of a dual-stack listener has an IPv4-mapped address.
+            IpNet::V4(net) => matches!(ip.to_canonical(), IpAddr::V4(ip) if net.contains(&ip)),
+            IpNet::V6(net) => matches!(ip, IpAddr::V6(ip) if net.contains(&ip)),
+        }
     }
 }
 
@@ -98,8 +73,11 @@ pub fn is_trusted(proxies: &[TrustedProxy], peer: Option<IpAddr>) -> bool {
 /// `host[:port]`. Only call it for a request from a trusted proxy.
 #[must_use]
 pub fn host(headers: &HeaderMap) -> Option<String> {
-    forwarded_param(headers, "host")
+    last_forwarded(headers)
+        .and_then(|f| f.host)
+        .map(unquote)
         .filter(|h| valid_host(h))
+        .map(str::to_string)
         .or_else(|| last_value(headers, X_FORWARDED_HOST).filter(|h| valid_host(h)))
 }
 
@@ -108,9 +86,32 @@ pub fn host(headers: &HeaderMap) -> Option<String> {
 /// or `https`. Only call it for a request from a trusted proxy.
 #[must_use]
 pub fn scheme(headers: &HeaderMap) -> Option<&'static str> {
-    forwarded_param(headers, "proto")
-        .and_then(|p| valid_scheme(&p))
+    last_forwarded(headers)
+        .and_then(|f| f.protocol)
+        .map(unquote)
+        .and_then(valid_scheme)
         .or_else(|| last_value(headers, X_FORWARDED_PROTO).and_then(|p| valid_scheme(&p)))
+}
+
+/// The last element of the last `Forwarded` header, the one the trusted
+/// proxy appended. Elements are split on every comma, also inside quotes,
+/// so a quote that a client leaves open cannot hide the proxy's element; no
+/// valid `host`, `proto`, `for` or `by` value holds a comma. `None` if that
+/// element is malformed.
+fn last_forwarded(headers: &HeaderMap) -> Option<rfc7239::Forwarded<'_>> {
+    let value = headers
+        .get_all(FORWARDED)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .next_back()?;
+    rfc7239::parse(value).next_back()?.ok()
+}
+
+fn unquote(value: &str) -> &str {
+    value
+        .strip_prefix('"')
+        .and_then(|v| v.strip_suffix('"'))
+        .unwrap_or(value)
 }
 
 fn valid_scheme(s: &str) -> Option<&'static str> {
@@ -130,73 +131,6 @@ fn last_value(headers: &HeaderMap, name: &str) -> Option<String> {
         .filter_map(|v| v.to_str().ok())
         .next_back()?;
     Some(value.rsplit(',').next()?.trim().to_string())
-}
-
-/// The value of parameter `name` in the last element of the `Forwarded`
-/// header (RFC 7239). Elements are separated by commas, pairs by semicolons;
-/// values are tokens or quoted strings, which may hold both separators.
-fn forwarded_param(headers: &HeaderMap, name: &str) -> Option<String> {
-    let value = headers
-        .get_all(FORWARDED)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .next_back()?;
-    let mut quoted = false;
-    let mut escaped = false;
-    let mut element = 0;
-    for (index, c) in value.char_indices() {
-        if escaped {
-            escaped = false;
-        } else if quoted && c == '\\' {
-            escaped = true;
-        } else if c == '"' {
-            quoted = !quoted;
-        } else if c == ',' && !quoted {
-            element = index.saturating_add(c.len_utf8());
-        }
-    }
-    let mut chars = value.get(element..)?.chars();
-    let mut pair = String::new();
-    let mut quoted = false;
-    let mut found = None;
-    let mut finish = |pair: &mut String| {
-        if found.is_none()
-            && let Some((key, val)) = pair.split_once('=')
-            && key.trim().eq_ignore_ascii_case(name)
-        {
-            found = unquote(val.trim());
-        }
-        pair.clear();
-    };
-    while let Some(c) = chars.next() {
-        match c {
-            '"' => {
-                quoted = !quoted;
-                pair.push(c);
-            }
-            '\\' if quoted => {
-                pair.push(c);
-                pair.extend(chars.next());
-            }
-            ';' if !quoted => finish(&mut pair),
-            _ => pair.push(c),
-        }
-    }
-    finish(&mut pair);
-    found
-}
-
-fn unquote(value: &str) -> Option<String> {
-    let Some(inner) = value.strip_prefix('"') else {
-        return Some(value.to_string());
-    };
-    let inner = inner.strip_suffix('"')?;
-    let mut out = String::with_capacity(inner.len());
-    let mut chars = inner.chars();
-    while let Some(c) = chars.next() {
-        out.push(if c == '\\' { chars.next()? } else { c });
-    }
-    Some(out)
 }
 
 /// A syntactically valid `host[:port]`: a registered name or IPv4 address,
@@ -291,7 +225,7 @@ mod tests {
 
     #[test]
     fn forwarded_is_case_insensitive_and_unquoted() {
-        let h = headers(&[("forwarded", "Host=\"api.example.com:8443\"; PROTO=HTTPS")]);
+        let h = headers(&[("forwarded", "Host=\"api.example.com:8443\";PROTO=HTTPS")]);
         assert_eq!(host(&h).as_deref(), Some("api.example.com:8443"));
         assert_eq!(scheme(&h), Some("https"));
     }
@@ -348,12 +282,27 @@ mod tests {
     }
 
     #[test]
-    fn comma_in_quoted_string_does_not_split_elements() {
+    fn open_quote_cannot_hide_the_proxy_element() {
         let h = headers(&[(
             "forwarded",
-            "host=client.example, for=\"a,b\";host=api.example",
+            "host=evil.example;proto=http;for=\", host=api.example.com;proto=https",
         )]);
-        assert_eq!(host(&h).as_deref(), Some("api.example"));
+        assert_eq!(host(&h).as_deref(), Some("api.example.com"));
+        assert_eq!(scheme(&h), Some("https"));
+    }
+
+    #[test]
+    fn malformed_last_element_falls_back() {
+        // A comma inside quotes splits the element; no valid value holds one.
+        for value in [
+            "host=client.example, for=\"a,b\";host=api.example",
+            "host=api.example;proto=https;",
+            "for=not-an-ip;host=api.example;proto=https",
+        ] {
+            let h = headers(&[("forwarded", value), ("x-forwarded-host", "xf.example")]);
+            assert_eq!(host(&h).as_deref(), Some("xf.example"), "{value:?}");
+            assert_eq!(scheme(&h), None, "{value:?}");
+        }
     }
 
     #[test]
