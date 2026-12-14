@@ -113,7 +113,7 @@ pub(crate) fn versioned_uri(parts: &Parts) -> String {
         let peer = parts
             .extensions
             .get::<AxumConnectInfo<ConnectInfo>>()
-            .map(|AxumConnectInfo(info)| info);
+            .and_then(|AxumConnectInfo(info)| info.ip());
         forwarded::is_trusted(&b.trusted_proxies, peer)
     });
     let forwarded_host = trusted.then(|| forwarded::host(&parts.headers)).flatten();

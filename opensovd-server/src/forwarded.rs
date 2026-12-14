@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Host and scheme of the client-facing URL behind a reverse proxy.
+//!
+//! Public so that other SOVD servers built on this crate, such as the classic
+//! diagnostic adapter, resolve forwarding headers the same way.
 
 use std::net::IpAddr;
 use std::str::FromStr;
@@ -9,8 +12,6 @@ use std::str::FromStr;
 use http::HeaderMap;
 use http::uri::Authority;
 use thiserror::Error;
-
-use crate::connect_info::ConnectInfo;
 
 const FORWARDED: &str = "forwarded";
 const X_FORWARDED_HOST: &str = "x-forwarded-host";
@@ -84,23 +85,19 @@ impl TrustedProxy {
     }
 }
 
-/// Whether the peer is one of `proxies`.
-pub(crate) fn is_trusted(proxies: &[TrustedProxy], peer: Option<&ConnectInfo>) -> bool {
-    let ip = match peer {
-        Some(ConnectInfo::Tcp(tcp)) => tcp.remote_addr.ip(),
-        // A Unix peer has no IP address to match, and a local peer is not
-        // necessarily a proxy: any local process may connect and set headers.
-        #[cfg(unix)]
-        Some(ConnectInfo::Uds(_)) => return false,
-        None => return false,
-    };
-    proxies.iter().any(|p| p.contains(ip))
+/// Whether `peer`, the IP address of the connection, is one of `proxies`.
+/// A peer without an IP address, such as a Unix socket peer, is never
+/// trusted: any local process may connect and set headers.
+#[must_use]
+pub fn is_trusted(proxies: &[TrustedProxy], peer: Option<IpAddr>) -> bool {
+    peer.is_some_and(|ip| proxies.iter().any(|p| p.contains(ip)))
 }
 
 /// The host of the client-facing URL: `host=` of the last `Forwarded`
 /// element, else the last `X-Forwarded-Host`. `None` if neither is a valid
-/// `host[:port]`.
-pub(crate) fn host(headers: &HeaderMap) -> Option<String> {
+/// `host[:port]`. Only call it for a request from a trusted proxy.
+#[must_use]
+pub fn host(headers: &HeaderMap) -> Option<String> {
     forwarded_param(headers, "host")
         .filter(|h| valid_host(h))
         .or_else(|| last_value(headers, X_FORWARDED_HOST).filter(|h| valid_host(h)))
@@ -108,8 +105,9 @@ pub(crate) fn host(headers: &HeaderMap) -> Option<String> {
 
 /// The scheme of the client-facing URL: `proto=` of the last `Forwarded`
 /// element, else the last `X-Forwarded-Proto`. `None` if neither is `http`
-/// or `https`.
-pub(crate) fn scheme(headers: &HeaderMap) -> Option<&'static str> {
+/// or `https`. Only call it for a request from a trusted proxy.
+#[must_use]
+pub fn scheme(headers: &HeaderMap) -> Option<&'static str> {
     forwarded_param(headers, "proto")
         .and_then(|p| valid_scheme(&p))
         .or_else(|| last_value(headers, X_FORWARDED_PROTO).and_then(|p| valid_scheme(&p)))
@@ -258,7 +256,7 @@ mod tests {
     use http::HeaderValue;
 
     use super::*;
-    use crate::connect_info::TcpConnectInfo;
+    use crate::connect_info::{ConnectInfo, TcpConnectInfo};
 
     fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
         let mut map = HeaderMap::new();
@@ -488,7 +486,7 @@ mod tests {
             ("[::ffff:10.1.2.3]:1", true),
             ("[::ffff:10.1.2.4]:1", false),
         ] {
-            assert_eq!(is_trusted(&list, Some(&tcp(peer))), trusted, "{peer}");
+            assert_eq!(is_trusted(&list, tcp(peer).ip()), trusted, "{peer}");
         }
     }
 
@@ -504,7 +502,7 @@ mod tests {
             ("::/0", "10.1.2.3:1", false),
         ] {
             assert_eq!(
-                is_trusted(&proxies(&[proxy]), Some(&tcp(peer))),
+                is_trusted(&proxies(&[proxy]), tcp(peer).ip()),
                 trusted,
                 "{proxy}: {peer}"
             );
@@ -514,15 +512,15 @@ mod tests {
     #[test]
     fn zero_prefix_matches_every_address_of_its_family() {
         let list = proxies(&["0.0.0.0/0"]);
-        assert!(is_trusted(&list, Some(&tcp("8.8.8.8:1"))));
-        assert!(!is_trusted(&list, Some(&tcp("[2001:db8::1]:1"))));
+        assert!(is_trusted(&list, tcp("8.8.8.8:1").ip()));
+        assert!(!is_trusted(&list, tcp("[2001:db8::1]:1").ip()));
         let list = proxies(&["::/0"]);
-        assert!(is_trusted(&list, Some(&tcp("[2001:db8::1]:1"))));
+        assert!(is_trusted(&list, tcp("[2001:db8::1]:1").ip()));
     }
 
     #[test]
     fn empty_list_and_unknown_peer_are_untrusted() {
-        assert!(!is_trusted(&[], Some(&tcp("127.0.0.1:1"))));
+        assert!(!is_trusted(&[], tcp("127.0.0.1:1").ip()));
         assert!(!is_trusted(&proxies(&["0.0.0.0/0"]), None));
     }
 }

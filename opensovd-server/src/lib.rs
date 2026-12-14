@@ -6,7 +6,7 @@
 mod auth;
 mod body;
 mod connect_info;
-mod forwarded;
+pub mod forwarded;
 mod routes;
 mod schema;
 mod server;
