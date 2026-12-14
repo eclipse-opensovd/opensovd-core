@@ -135,7 +135,7 @@ mod tests {
     fn entry(second: i8, severity: LogSeverity, msg: &str) -> LogEntry {
         LogEntry {
             timestamp: civil::datetime(2026, 10, 12, 12, 0, second, 0)
-                .to_zoned(TimeZone::UTC)
+                .to_zoned_datetime(TimeZone::UTC)
                 .unwrap()
                 .timestamp(),
             context: LogContext {

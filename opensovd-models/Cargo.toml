@@ -17,7 +17,7 @@ jsonschema = ["dep:schemars"]
 
 [dependencies]
 jiff = { workspace = true, features = ["serde"] }
-schemars = { workspace = true, optional = true, features = ["derive", "std", "jiff02"] }
+schemars = { workspace = true, optional = true, features = ["derive", "std"] }
 serde = { workspace = true, features = ["derive", "std"] }
 serde_json = { workspace = true, features = ["std"] }
 serde_path_to_error = { workspace = true }
