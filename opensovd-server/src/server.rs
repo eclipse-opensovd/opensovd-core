@@ -321,8 +321,9 @@ impl<Vendor, Layer> ServerBuilder<Vendor, Layer> {
 
     /// Trust the `Forwarded` and `X-Forwarded-*` headers of requests from
     /// these peers: the host and scheme of generated URIs then follow the
-    /// first hop of the headers instead of the `Host` header and the
-    /// configured scheme. The mount path is never taken from a header.
+    /// last `Forwarded` element and the last `X-Forwarded-*` values, which
+    /// the proxy appended, instead of the `Host` header and the configured
+    /// scheme. The mount path is never taken from a header.
     ///
     /// Without trusted proxies, which is the default, the headers are
     /// ignored. Requests on a Unix socket never come from a trusted proxy.
