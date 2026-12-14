@@ -68,7 +68,7 @@ fn strip(schema: &mut schemars::Schema) {
 
 #[cfg(all(test, feature = "jsonschema"))]
 mod tests {
-    use opensovd_models::{DateTime, GenericError, Tag};
+    use opensovd_models::{DateTime, DateTimeSchema, GenericError, Tag};
     use serde::Serialize;
     use serde_json::json;
 
@@ -78,6 +78,7 @@ mod tests {
     #[derive(Serialize, schemars::JsonSchema)]
     struct Sample {
         /// When the sample was taken.
+        #[schemars(with = "DateTimeSchema")]
         taken: DateTime,
         /// Only present if the sensor failed.
         #[serde(skip_serializing_if = "Option::is_none")]
