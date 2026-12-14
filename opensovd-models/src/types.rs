@@ -25,6 +25,34 @@ impl From<String> for JsonPointer {
 
 pub type DateTime = jiff::Timestamp;
 
+/// Schema of [`DateTime`] for `#[schemars(with = "DateTimeSchema")]` on
+/// fields of that type: schemars implements `JsonSchema` only for jiff 0.2,
+/// so this writes out the schema it generates for a `Timestamp`.
+#[cfg(feature = "jsonschema")]
+pub struct DateTimeSchema;
+
+#[cfg(feature = "jsonschema")]
+impl schemars::JsonSchema for DateTimeSchema {
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "Timestamp".into()
+    }
+
+    fn schema_id() -> std::borrow::Cow<'static, str> {
+        "jiff::Timestamp".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "type": "string",
+            "format": "date-time"
+        })
+    }
+}
+
 impl From<&serde_path_to_error::Error<serde_json::Error>> for JsonPointer {
     /// Points at the element where deserialization failed, or at the field
     /// itself if it is missing.

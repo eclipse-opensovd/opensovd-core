@@ -13,6 +13,8 @@ pub mod version;
 
 pub use error::{DataError, ErrorCode, ErrorDetails, GenericError};
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "jsonschema")]
+pub use types::DateTimeSchema;
 pub use types::{DateTime, JsonPointer, UriReference};
 
 /// SOVD tag definition.

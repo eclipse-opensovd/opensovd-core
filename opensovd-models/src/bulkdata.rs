@@ -36,8 +36,16 @@ pub struct BulkDataDescriptor {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(
+        feature = "jsonschema",
+        schemars(with = "Option<crate::DateTimeSchema>")
+    )]
     pub creation_date: Option<DateTime>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(
+        feature = "jsonschema",
+        schemars(with = "Option<crate::DateTimeSchema>")
+    )]
     pub last_modified: Option<DateTime>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hash: Option<String>,

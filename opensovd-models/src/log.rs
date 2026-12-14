@@ -33,6 +33,7 @@ pub struct LogContext {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct LogEntry {
+    #[cfg_attr(feature = "jsonschema", schemars(with = "crate::DateTimeSchema"))]
     pub timestamp: DateTime,
     pub context: LogContext,
     pub severity: LogSeverity,
@@ -60,6 +61,7 @@ pub struct LogResources {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "jsonschema", derive(schemars::JsonSchema))]
 pub struct EventEnvelope<T> {
+    #[cfg_attr(feature = "jsonschema", schemars(with = "crate::DateTimeSchema"))]
     pub timestamp: DateTime,
     pub payload: Option<T>,
     #[serde(skip_serializing_if = "Option::is_none")]
