@@ -56,7 +56,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     systemd::run().await
 }
 
+// Returning the error lets Rust print it and exit with a failure status,
+// without a print macro the workspace lints deny.
 #[cfg(not(target_os = "linux"))]
-fn main() {
-    eprintln!("This example is only available on Linux");
+fn main() -> Result<(), &'static str> {
+    Err("This example is only available on Linux")
 }
