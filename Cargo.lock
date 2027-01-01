@@ -1137,10 +1137,8 @@ checksum = "175dc66334db3b9ab9985bf8b61cfed50dc16d20964bb47f9e479adcae984a7f"
 dependencies = [
  "jiff-core 0.1.8",
  "jiff-static 0.2.46",
- "log",
  "portable-atomic",
  "portable-atomic-util",
- "serde_core",
 ]
 
 [[package]]
@@ -1316,7 +1314,7 @@ dependencies = [
  "anyhow",
  "clap",
  "http",
- "jiff 0.2.46",
+ "jiff 1.1.0",
  "libc",
  "opensovd-extra",
  "opensovd-server",
@@ -1334,7 +1332,7 @@ dependencies = [
 name = "libcli-build"
 version = "0.1.1"
 dependencies = [
- "jiff 0.2.46",
+ "jiff 1.1.0",
 ]
 
 [[package]]
@@ -1636,7 +1634,7 @@ dependencies = [
  "futures",
  "futures-core",
  "indexmap",
- "jiff 0.2.46",
+ "jiff 1.1.0",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -1755,7 +1753,7 @@ dependencies = [
  "async-trait",
  "bytes",
  "futures",
- "jiff 0.2.46",
+ "jiff 1.1.0",
  "opensovd-core",
  "opensovd-models",
  "opensovd-providers",
@@ -1767,7 +1765,7 @@ dependencies = [
 name = "opensovd-models"
 version = "0.1.1"
 dependencies = [
- "jiff 0.2.46",
+ "jiff 1.1.0",
  "schemars",
  "serde",
  "serde_json",
@@ -1805,7 +1803,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
- "jiff 0.2.46",
+ "jiff 1.1.0",
  "jsonschema",
  "libc",
  "opensovd-core",
